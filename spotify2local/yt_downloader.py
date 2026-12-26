@@ -130,3 +130,88 @@ def download_track(
         return str(expected_mp3)
 
     return None
+
+
+# ---------------------------------------------------------------------------
+# Complete album / audiobook download (fallback)
+# ---------------------------------------------------------------------------
+
+def download_complete_album(
+    artist: str,
+    album: str,
+    output_dir: str | Path = "downloads",
+) -> str | None:
+    """
+    Search YouTube for a complete album or audiobook and download it as a
+    single MP3 file.  This is intended as a fallback when individual track
+    downloads fail (e.g. for audiobook chapters that don't exist as separate
+    YouTube videos).
+
+    The function tries multiple search query variants to maximise the chance
+    of finding a full-length upload:
+
+    1. ``"{artist} {album} Hörbuch komplett"``  (German audiobooks)
+    2. ``"{artist} {album} full audiobook"``    (English audiobooks)
+    3. ``"{artist} {album}"``                   (plain search)
+
+    Args:
+        artist:     Primary artist / author name.
+        album:      Album or audiobook title.
+        output_dir: Directory where the MP3 file is saved.
+
+    Returns:
+        The absolute path to the downloaded MP3 file, or ``None`` if every
+        search variant failed or *album* was empty.
+    """
+    if not album:
+        return None
+
+    import yt_dlp  # noqa: PLC0415
+
+    output_path = Path(output_dir)
+    output_path.mkdir(parents=True, exist_ok=True)
+
+    safe_name = sanitize_filename(f"{artist} - {album}")
+    expected_mp3 = output_path / f"{safe_name}.mp3"
+
+    # Idempotent: skip if already downloaded
+    if expected_mp3.exists():
+        return str(expected_mp3)
+
+    # Build multiple search queries for best coverage
+    raw_queries = [
+        f"{artist} {album} Hörbuch komplett",
+        f"{artist} {album} full audiobook",
+        f"{artist} {album}",
+    ]
+
+    ydl_opts: dict = {
+        "format": "bestaudio/best",
+        "postprocessors": [
+            {
+                "key": "FFmpegExtractAudio",
+                "preferredcodec": "mp3",
+                "preferredquality": "192",
+            }
+        ],
+        "outtmpl": str(output_path / f"{safe_name}.%(ext)s"),
+        "quiet": True,
+        "no_warnings": True,
+        "writethumbnail": False,
+        "writeinfojson": False,
+    }
+
+    for raw_q in raw_queries:
+        clean_q = re.sub(r'[:!&?()[]]', ' ', raw_q)
+        search_query = f"ytsearch1:{clean_q}"
+
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                ydl.download([search_query])
+        except Exception:
+            continue
+
+        if expected_mp3.exists():
+            return str(expected_mp3)
+
+    return None
