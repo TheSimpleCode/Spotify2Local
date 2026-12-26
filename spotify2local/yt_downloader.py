@@ -58,11 +58,22 @@ def _make_search_queries(
 ) -> list[tuple[str, dict]]:
     """Return a list of ``(search_url, extra_ydl_opts)`` to try in order.
 
+    When *raw_query* is a URL (starts with ``http``), it is passed through
+    to yt-dlp as-is — this lets users paste YouTube Music or YouTube URLs
+    directly into the search field.
+
     When *cookies_from_browser* is set the user has YouTube Music Premium,
     so we search YouTube Music first (where Premium-only content like
-    audiobooks is indexed) and fall back to regular YouTube.
+    audiobooks is indexed) and fall back to regular YouTube.  The YouTube
+    Music entry uses ``format: "bestaudio*/best"`` because Premium content
+    often lacks a separate audio-only stream, and ``bestaudio*`` also
+    accepts combined video+audio formats (FFmpeg still extracts the audio).
     """
     from urllib.parse import quote_plus
+
+    # Direct URL — pass through without search wrapping
+    if raw_query.startswith("http"):
+        return [(raw_query, {})]
 
     clean_q = re.sub(r'[\[\]:!&?()]', ' ', raw_query)
     queries: list[tuple[str, dict]] = []
@@ -70,7 +81,11 @@ def _make_search_queries(
     if cookies_from_browser:
         queries.append((
             f"https://music.youtube.com/search?q={quote_plus(clean_q)}",
-            {"playlistend": 1, "playlist_items": "1"},
+            {
+                "playlistend": 1,
+                "playlist_items": "1",
+                "format": "bestaudio*/best",
+            },
         ))
 
     queries.append((f"ytsearch1:{clean_q}", {}))

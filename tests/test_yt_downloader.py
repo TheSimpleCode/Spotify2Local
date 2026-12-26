@@ -288,6 +288,34 @@ class TestMakeSearchQueries:
         # Spaces should be encoded in URL
         assert " " not in url.split("?q=")[1]
 
+    def test_ytmusic_extra_opts_include_flexible_format(self):
+        """YouTube Music searches should use 'bestaudio*/best' format."""
+        queries = _make_search_queries("Kapitel 1", "firefox")
+        _, extra = queries[0]
+        assert extra.get("format") == "bestaudio*/best"
+
+    def test_direct_url_passed_as_is(self):
+        """A query starting with http should be passed as-is, no wrapping."""
+        url = "https://music.youtube.com/watch?v=ijwmCfwXztQ"
+        queries = _make_search_queries(url, "firefox")
+        assert len(queries) == 1
+        assert queries[0][0] == url
+
+    def test_direct_url_without_cookies(self):
+        """A direct URL should work even without cookies."""
+        url = "https://www.youtube.com/watch?v=abc123"
+        queries = _make_search_queries(url, None)
+        assert len(queries) == 1
+        assert queries[0][0] == url
+
+    def test_direct_playlist_url_no_playlist_limit(self):
+        """A direct playlist URL should NOT have playlistend/playlist_items limits."""
+        url = "https://music.youtube.com/playlist?list=OLAK5uy_test123"
+        queries = _make_search_queries(url, "firefox")
+        _, extra = queries[0]
+        assert "playlistend" not in extra
+        assert "playlist_items" not in extra
+
 
 class TestDownloadTrackYTMusicSearch:
     """download_track uses YouTube Music search when cookies are set."""
