@@ -53,10 +53,23 @@ def sanitize_filename(name: str) -> str:
 # Downloading
 # ---------------------------------------------------------------------------
 
+def _apply_cookie_opts(ydl_opts: dict, cookies_from_browser: str | None) -> None:
+    """Add cookie-auth and rate-limiting options when *cookies_from_browser* is set."""
+    if not cookies_from_browser:
+        return
+    ydl_opts["cookiesfrombrowser"] = (cookies_from_browser,)
+    # EJS challenge solver for YouTube's anti-bot JS challenges
+    ydl_opts["remote_components"] = {"ejs": "github"}
+    # Rate-limiting to avoid IP bans when authenticated
+    ydl_opts["sleep_interval"] = 5
+    ydl_opts["max_sleep_interval"] = 15
+
+
 def download_track(
     track_name: str,
     artist: str,
     output_dir: str | Path = "downloads",
+    cookies_from_browser: str | None = None,
 ) -> str | None:
     """
     Search YouTube for ``"{artist} {track_name} official audio"`` and
@@ -118,6 +131,8 @@ def download_track(
         "writeinfojson": False,
     }
 
+    _apply_cookie_opts(ydl_opts, cookies_from_browser)
+
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             ydl.download([search_query])
@@ -141,6 +156,7 @@ def download_complete_album(
     album: str,
     output_dir: str | Path = "downloads",
     custom_query: str | None = None,
+    cookies_from_browser: str | None = None,
 ) -> str | None:
     """
     Search YouTube for a complete album or audiobook and download it as a
@@ -204,6 +220,8 @@ def download_complete_album(
         "writethumbnail": False,
         "writeinfojson": False,
     }
+
+    _apply_cookie_opts(ydl_opts, cookies_from_browser)
 
     for raw_q in raw_queries:
         clean_q = re.sub(r'[:!&?()[]]', ' ', raw_q)
