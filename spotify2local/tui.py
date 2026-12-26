@@ -152,13 +152,18 @@ class ManualUrlScreen(Screen[str]):
         if event.key == "escape":
             self.dismiss("")
 
-class ConfirmFallbackScreen(Screen[bool]):
-    """Modal asking whether to attempt a complete album download."""
+class ConfirmFallbackScreen(Screen[str | None]):
+    """Modal asking whether to attempt a complete album download.
 
-    def __init__(self, failed: int, total: int) -> None:
+    Dismisses with the (possibly edited) search query on *Ja*, or
+    ``None`` on *Nein*.
+    """
+
+    def __init__(self, failed: int, total: int, suggested_query: str = "") -> None:
         super().__init__()
         self.failed = failed
         self.total = total
+        self.suggested_query = suggested_query
 
     def compose(self) -> ComposeResult:
         yield Vertical(
@@ -167,6 +172,8 @@ class ConfirmFallbackScreen(Screen[bool]):
                 "Komplett-Download versuchen?",
                 id="fallback-label",
             ),
+            Label("[dim]Suchbegriff (anpassbar):[/dim]"),
+            Input(value=self.suggested_query, id="fallback-query"),
             Horizontal(
                 Button("Ja", id="fallback-yes", variant="success"),
                 Button("Nein", id="fallback-no", variant="error"),
@@ -176,7 +183,11 @@ class ConfirmFallbackScreen(Screen[bool]):
         )
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        self.dismiss(event.button.id == "fallback-yes")
+        if event.button.id == "fallback-yes":
+            query = self.query_one("#fallback-query", Input).value.strip()
+            self.dismiss(query or None)
+        else:
+            self.dismiss(None)
 
 
 class DownloadScreen(Screen):
@@ -294,6 +305,7 @@ class DownloadScreen(Screen):
     _fallback_failed: int = 0
     _fallback_total: int = 0
     _fallback_playlist_dir: Path | None = None
+    _fallback_query: str | None = None
 
     def _check_fallback(self) -> None:
         """Called on the main thread after the download worker finishes.
@@ -305,14 +317,22 @@ class DownloadScreen(Screen):
             self._fallback_playlist_dir is not None
             and self.should_offer_fallback(self._fallback_failed, self._fallback_total)
         ):
+            album = self.most_common_album(self.tracks)
+            artist = self.tracks[0].artist if self.tracks else ""
+            suggested = f"{artist} {album}".strip()
             self.app.push_screen(
-                ConfirmFallbackScreen(self._fallback_failed, self._fallback_total),
+                ConfirmFallbackScreen(self._fallback_failed, self._fallback_total, suggested),
                 self._on_fallback_decision,
             )
 
-    def _on_fallback_decision(self, confirmed: bool) -> None:
-        """Callback from :class:`ConfirmFallbackScreen`."""
-        if confirmed and self._fallback_playlist_dir is not None:
+    def _on_fallback_decision(self, query: str | None) -> None:
+        """Callback from :class:`ConfirmFallbackScreen`.
+
+        *query* is the (possibly edited) search string, or ``None`` when
+        the user declined.
+        """
+        if query and self._fallback_playlist_dir is not None:
+            self._fallback_query = query
             self.run_worker(self._run_fallback_download, thread=True)
         else:
             self.show_back_button()
@@ -323,13 +343,20 @@ class DownloadScreen(Screen):
             playlist_dir = self._fallback_playlist_dir
             album = self.most_common_album(self.tracks)
             artist = self.tracks[0].artist if self.tracks else ""
+            query = self._fallback_query
 
             self.app.call_from_thread(
                 self.update_status,
-                f"[yellow]Suche Komplett-Download für [bold]{album}[/bold]...[/yellow]",
+                f"[yellow]Suche Komplett-Download...[/yellow]",
+            )
+            self.app.call_from_thread(
+                self.log_result_text,
+                f"[yellow]Suche:[/yellow] {query}",
             )
 
-            result_path = yt_downloader.download_complete_album(artist, album, str(playlist_dir))
+            result_path = yt_downloader.download_complete_album(
+                artist, album, str(playlist_dir), custom_query=query,
+            )
 
             if result_path:
                 fname = Path(result_path).name

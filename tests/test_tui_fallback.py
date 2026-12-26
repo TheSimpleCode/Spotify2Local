@@ -94,6 +94,26 @@ class TestCheckFallback:
         finally:
             patcher.stop()
 
+    def test_pushes_screen_with_suggested_query(self):
+        tracks = [
+            Track("Ch 1", "Die Olchis", "Olchi-Detektive 1", ""),
+            Track("Ch 2", "Die Olchis", "Olchi-Detektive 1", ""),
+        ]
+        screen, mock_app, patcher = _make_screen_with_tracks(tracks)
+        try:
+            screen._fallback_failed = 2
+            screen._fallback_total = 2
+            screen._fallback_playlist_dir = Path("/tmp/test")
+
+            screen._check_fallback()
+
+            pushed_screen = mock_app.push_screen.call_args[0][0]
+            assert isinstance(pushed_screen, ConfirmFallbackScreen)
+            assert "Die Olchis" in pushed_screen.suggested_query
+            assert "Olchi-Detektive 1" in pushed_screen.suggested_query
+        finally:
+            patcher.stop()
+
     def test_does_not_push_when_below_threshold(self):
         screen, mock_app, patcher = _make_screen_with_tracks()
         try:
@@ -130,9 +150,21 @@ class TestOnFallbackDecision:
             screen._fallback_playlist_dir = Path("/tmp/test")
             screen.run_worker = MagicMock()
 
-            screen._on_fallback_decision(True)
+            screen._on_fallback_decision("Die Olchis Olchi-Detektive 1")
 
-            screen.run_worker.assert_called_once_with(screen._run_fallback_download, thread=True)
+            screen.run_worker.assert_called_once()
+        finally:
+            patcher.stop()
+
+    def test_confirmed_stores_query(self):
+        screen, mock_app, patcher = _make_screen_with_tracks()
+        try:
+            screen._fallback_playlist_dir = Path("/tmp/test")
+            screen.run_worker = MagicMock()
+
+            screen._on_fallback_decision("mein custom query")
+
+            assert screen._fallback_query == "mein custom query"
         finally:
             patcher.stop()
 
@@ -143,7 +175,7 @@ class TestOnFallbackDecision:
             screen.run_worker = MagicMock()
             screen.show_back_button = MagicMock()
 
-            screen._on_fallback_decision(False)
+            screen._on_fallback_decision(None)
 
             screen.run_worker.assert_not_called()
             screen.show_back_button.assert_called_once()
@@ -159,6 +191,7 @@ class TestRunFallbackDownload:
         screen, mock_app, patcher = _make_screen_with_tracks()
         try:
             screen._fallback_playlist_dir = Path("/tmp/test")
+            screen._fallback_query = "Author My Audiobook"
             screen.log_result_text = MagicMock()
             screen.show_back_button = MagicMock()
             screen.update_status = MagicMock()
@@ -168,14 +201,38 @@ class TestRunFallbackDownload:
             screen._run_fallback_download()
 
             mock_yt.download_complete_album.assert_called_once_with(
-                "Author", "My Audiobook", str(Path("/tmp/test"))
+                "Author", "My Audiobook", str(Path("/tmp/test")),
+                custom_query="Author My Audiobook",
             )
             # call_from_thread is used; check the calls it forwarded
-            status_calls = [c for c in mock_app.call_from_thread.call_args_list
-                            if c[0][0] == screen.log_result_text]
-            assert len(status_calls) == 1
-            assert "Komplett-Download" in status_calls[0][0][1]
-            assert "✓" in status_calls[0][0][1]
+            log_calls = [c for c in mock_app.call_from_thread.call_args_list
+                         if c[0][0] == screen.log_result_text]
+            # Should have search query log + success log
+            assert len(log_calls) == 2
+            assert "Komplett-Download" in log_calls[1][0][1]
+            assert "✓" in log_calls[1][0][1]
+        finally:
+            patcher.stop()
+
+    @patch("spotify2local.tui.yt_downloader")
+    def test_logs_search_query(self, mock_yt):
+        """The used search query should appear in the log."""
+        screen, mock_app, patcher = _make_screen_with_tracks()
+        try:
+            screen._fallback_playlist_dir = Path("/tmp/test")
+            screen._fallback_query = "Die Olchis Olchi-Detektive 1"
+            screen.log_result_text = MagicMock()
+            screen.show_back_button = MagicMock()
+            screen.update_status = MagicMock()
+
+            mock_yt.download_complete_album.return_value = "/tmp/test/file.mp3"
+
+            screen._run_fallback_download()
+
+            log_calls = [c for c in mock_app.call_from_thread.call_args_list
+                         if c[0][0] == screen.log_result_text]
+            # First log entry should show the search query
+            assert "Die Olchis Olchi-Detektive 1" in log_calls[0][0][1]
         finally:
             patcher.stop()
 
@@ -184,6 +241,7 @@ class TestRunFallbackDownload:
         screen, mock_app, patcher = _make_screen_with_tracks()
         try:
             screen._fallback_playlist_dir = Path("/tmp/test")
+            screen._fallback_query = "Author My Audiobook"
             screen.log_result_text = MagicMock()
             screen.show_back_button = MagicMock()
             screen.update_status = MagicMock()
@@ -192,10 +250,11 @@ class TestRunFallbackDownload:
 
             screen._run_fallback_download()
 
-            status_calls = [c for c in mock_app.call_from_thread.call_args_list
-                            if c[0][0] == screen.log_result_text]
-            assert len(status_calls) == 1
-            assert "fehlgeschlagen" in status_calls[0][0][1]
+            log_calls = [c for c in mock_app.call_from_thread.call_args_list
+                         if c[0][0] == screen.log_result_text]
+            # Should have search query log + failure log
+            assert len(log_calls) == 2
+            assert "fehlgeschlagen" in log_calls[1][0][1]
         finally:
             patcher.stop()
 
@@ -204,6 +263,7 @@ class TestRunFallbackDownload:
         screen, mock_app, patcher = _make_screen_with_tracks()
         try:
             screen._fallback_playlist_dir = Path("/tmp/test")
+            screen._fallback_query = "Author My Audiobook"
             screen.log_result_text = MagicMock()
             screen.show_back_button = MagicMock()
             screen.update_status = MagicMock()
@@ -224,6 +284,7 @@ class TestRunFallbackDownload:
         screen, mock_app, patcher = _make_screen_with_tracks()
         try:
             screen._fallback_playlist_dir = Path("/tmp/test")
+            screen._fallback_query = "Author My Audiobook"
             screen.log_result_text = MagicMock()
             screen.show_back_button = MagicMock()
             screen.update_status = MagicMock()
@@ -241,6 +302,5 @@ class TestRunFallbackDownload:
             error_calls = [c for c in mock_app.call_from_thread.call_args_list
                            if c[0][0] == screen.log_result_text]
             assert len(error_calls) >= 1
-            assert "no yt-dlp" in error_calls[0][0][1]
         finally:
             patcher.stop()

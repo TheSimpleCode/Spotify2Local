@@ -105,3 +105,45 @@ class TestDownloadCompleteAlbumMultipleQueries:
 
         assert result is not None
         assert call_count == 2
+
+
+class TestDownloadCompleteAlbumCustomQuery:
+    """When custom_query is given, use only that query."""
+
+    def test_uses_custom_query_only(self, tmp_path):
+        expected = tmp_path / "Author - Book.mp3"
+
+        def fake_download(urls):
+            # Verify the custom query is used
+            assert "ytsearch1:" in urls[0]
+            assert "mein eigener suchbegriff" in urls[0]
+            expected.write_bytes(b"fake mp3")
+            return 0
+
+        with patch("yt_dlp.YoutubeDL") as mock_cls:
+            mock_cls.return_value.__enter__.return_value.download.side_effect = fake_download
+            mock_cls.return_value.__exit__.return_value = False
+
+            result = download_complete_album(
+                "Author", "Book", str(tmp_path),
+                custom_query="mein eigener suchbegriff",
+            )
+
+        assert result is not None
+        # Should be called exactly once — only the custom query, no fallbacks
+        assert mock_cls.return_value.__enter__.return_value.download.call_count == 1
+
+    def test_custom_query_no_default_fallback(self, tmp_path):
+        """With a custom query that fails, do NOT fall back to default queries."""
+        with patch("yt_dlp.YoutubeDL") as mock_cls:
+            mock_cls.return_value.__enter__.return_value.download.side_effect = Exception("nope")
+            mock_cls.return_value.__exit__.return_value = False
+
+            result = download_complete_album(
+                "Author", "Book", str(tmp_path),
+                custom_query="mein eigener suchbegriff",
+            )
+
+        assert result is None
+        # Only one attempt — the custom query
+        assert mock_cls.return_value.__enter__.return_value.download.call_count == 1

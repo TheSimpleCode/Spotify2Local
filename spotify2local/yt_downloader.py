@@ -140,6 +140,7 @@ def download_complete_album(
     artist: str,
     album: str,
     output_dir: str | Path = "downloads",
+    custom_query: str | None = None,
 ) -> str | None:
     """
     Search YouTube for a complete album or audiobook and download it as a
@@ -178,12 +179,15 @@ def download_complete_album(
     if expected_mp3.exists():
         return str(expected_mp3)
 
-    # Build multiple search queries for best coverage
-    raw_queries = [
-        f"{artist} {album} Hörbuch komplett",
-        f"{artist} {album} full audiobook",
-        f"{artist} {album}",
-    ]
+    # Build search queries — custom query replaces the defaults
+    if custom_query:
+        raw_queries = [custom_query]
+    else:
+        raw_queries = [
+            f"{artist} {album} Hörbuch komplett",
+            f"{artist} {album} full audiobook",
+            f"{artist} {album}",
+        ]
 
     ydl_opts: dict = {
         "format": "bestaudio/best",
