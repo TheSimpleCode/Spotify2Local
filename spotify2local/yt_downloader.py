@@ -92,7 +92,8 @@ def download_track(
         return str(expected_mp3)
 
     # Build the YouTube search query
-    search_query = f"ytsearch1:{artist} {track_name} official audio"
+    clean_query = re.sub(r'[:!&?()[]]', ' ', f"{artist} {track_name}")
+    search_query = f"ytsearch1:{clean_query}"
 
     # yt-dlp options:
     #   - format: best available audio
