@@ -99,6 +99,9 @@ def _apply_cookie_opts(ydl_opts: dict, cookies_from_browser: str | None) -> None
     ydl_opts["cookiesfrombrowser"] = (cookies_from_browser,)
     # EJS challenge solver for YouTube's anti-bot JS challenges
     ydl_opts["remote_components"] = {"ejs": "github"}
+    # YouTube Music Premium content often lacks separate audio-only streams.
+    # bestaudio* also accepts combined video+audio (FFmpeg still extracts audio).
+    ydl_opts["format"] = "bestaudio*/best"
     # Rate-limiting to avoid IP bans when authenticated
     ydl_opts["sleep_interval"] = 5
     ydl_opts["max_sleep_interval"] = 15

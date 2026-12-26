@@ -216,6 +216,42 @@ class TestDownloadTrackCookieAuth:
             assert "sleep_interval" in opts
             assert "max_sleep_interval" in opts
 
+    def test_flexible_format_when_cookies_set(self, tmp_path):
+        """With cookies, format should be bestaudio*/best (not bestaudio/best)."""
+        import yt_dlp as _yt_dlp
+
+        with patch("yt_dlp.YoutubeDL") as mock_cls:
+            mock_cls.return_value.__enter__.return_value.download.side_effect = (
+                _yt_dlp.utils.DownloadError("stop")
+            )
+            mock_cls.return_value.__exit__.return_value = False
+
+            try:
+                download_track("Song", "Artist", str(tmp_path), cookies_from_browser="firefox")
+            except RuntimeError:
+                pass
+
+            opts = mock_cls.call_args[0][0]
+            assert opts["format"] == "bestaudio*/best"
+
+    def test_default_format_without_cookies(self, tmp_path):
+        """Without cookies, format should be the standard bestaudio/best."""
+        import yt_dlp as _yt_dlp
+
+        with patch("yt_dlp.YoutubeDL") as mock_cls:
+            mock_cls.return_value.__enter__.return_value.download.side_effect = (
+                _yt_dlp.utils.DownloadError("stop")
+            )
+            mock_cls.return_value.__exit__.return_value = False
+
+            try:
+                download_track("Song", "Artist", str(tmp_path))
+            except RuntimeError:
+                pass
+
+            opts = mock_cls.call_args[0][0]
+            assert opts["format"] == "bestaudio/best"
+
 
 class TestDownloadCompleteAlbumCookieAuth:
     """download_complete_album() passes cookie opts when cookies_from_browser is set."""
