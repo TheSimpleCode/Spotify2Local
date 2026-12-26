@@ -53,6 +53,30 @@ def sanitize_filename(name: str) -> str:
 # Downloading
 # ---------------------------------------------------------------------------
 
+def _make_search_queries(
+    raw_query: str, cookies_from_browser: str | None
+) -> list[tuple[str, dict]]:
+    """Return a list of ``(search_url, extra_ydl_opts)`` to try in order.
+
+    When *cookies_from_browser* is set the user has YouTube Music Premium,
+    so we search YouTube Music first (where Premium-only content like
+    audiobooks is indexed) and fall back to regular YouTube.
+    """
+    from urllib.parse import quote_plus
+
+    clean_q = re.sub(r'[\[\]:!&?()]', ' ', raw_query)
+    queries: list[tuple[str, dict]] = []
+
+    if cookies_from_browser:
+        queries.append((
+            f"https://music.youtube.com/search?q={quote_plus(clean_q)}",
+            {"playlistend": 1, "playlist_items": "1"},
+        ))
+
+    queries.append((f"ytsearch1:{clean_q}", {}))
+    return queries
+
+
 def _apply_cookie_opts(ydl_opts: dict, cookies_from_browser: str | None) -> None:
     """Add cookie-auth and rate-limiting options when *cookies_from_browser* is set."""
     if not cookies_from_browser:
@@ -104,16 +128,17 @@ def download_track(
     if expected_mp3.exists():
         return str(expected_mp3)
 
-    # Build the YouTube search query
-    clean_query = re.sub(r'[:!&?()[]]', ' ', f"{artist} {track_name}")
-    search_query = f"ytsearch1:{clean_query}"
+    # Build search queries — YouTube Music first when cookies available
+    search_queries = _make_search_queries(
+        f"{artist} {track_name}", cookies_from_browser
+    )
 
     # yt-dlp options:
     #   - format: best available audio
     #   - postprocessors: convert to MP3 via ffmpeg
     #   - outtmpl: output file name template (without extension)
     #   - quiet / no_warnings: suppress console noise (rich handles output)
-    ydl_opts: dict = {
+    base_opts: dict = {
         "format": "bestaudio/best",
         "postprocessors": [
             {
@@ -131,18 +156,26 @@ def download_track(
         "writeinfojson": False,
     }
 
-    _apply_cookie_opts(ydl_opts, cookies_from_browser)
+    _apply_cookie_opts(base_opts, cookies_from_browser)
 
-    try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            ydl.download([search_query])
-    except yt_dlp.utils.DownloadError as exc:
-        # Surface the error to the caller rather than swallowing it silently
-        raise RuntimeError(f"yt-dlp failed to download '{track_name}': {exc}") from exc
+    last_exc: Exception | None = None
+    for search_url, extra_opts in search_queries:
+        ydl_opts = {**base_opts, **extra_opts}
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                ydl.download([search_url])
+        except yt_dlp.utils.DownloadError as exc:
+            last_exc = exc
+            continue
 
-    # Verify the file was actually created after download
-    if expected_mp3.exists():
-        return str(expected_mp3)
+        if expected_mp3.exists():
+            return str(expected_mp3)
+
+    # All search variants failed
+    if last_exc is not None:
+        raise RuntimeError(
+            f"yt-dlp failed to download '{track_name}': {last_exc}"
+        ) from last_exc
 
     return None
 
@@ -205,7 +238,7 @@ def download_complete_album(
             f"{artist} {album}",
         ]
 
-    ydl_opts: dict = {
+    base_opts: dict = {
         "format": "bestaudio/best",
         "postprocessors": [
             {
@@ -221,19 +254,18 @@ def download_complete_album(
         "writeinfojson": False,
     }
 
-    _apply_cookie_opts(ydl_opts, cookies_from_browser)
+    _apply_cookie_opts(base_opts, cookies_from_browser)
 
     for raw_q in raw_queries:
-        clean_q = re.sub(r'[:!&?()[]]', ' ', raw_q)
-        search_query = f"ytsearch1:{clean_q}"
+        for search_url, extra_opts in _make_search_queries(raw_q, cookies_from_browser):
+            ydl_opts = {**base_opts, **extra_opts}
+            try:
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    ydl.download([search_url])
+            except Exception:
+                continue
 
-        try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                ydl.download([search_query])
-        except Exception:
-            continue
-
-        if expected_mp3.exists():
-            return str(expected_mp3)
+            if expected_mp3.exists():
+                return str(expected_mp3)
 
     return None

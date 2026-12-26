@@ -4,7 +4,11 @@ from unittest.mock import patch, MagicMock, call
 
 import pytest
 
-from spotify2local.yt_downloader import download_complete_album, download_track
+from spotify2local.yt_downloader import (
+    download_complete_album,
+    download_track,
+    _make_search_queries,
+)
 
 
 class TestDownloadCompleteAlbumSuccess:
@@ -240,3 +244,97 @@ class TestDownloadCompleteAlbumCookieAuth:
 
             opts = mock_cls.call_args[0][0]
             assert "cookiesfrombrowser" not in opts
+
+
+# ---------------------------------------------------------------------------
+# YouTube Music search tests
+# ---------------------------------------------------------------------------
+
+
+class TestMakeSearchQueries:
+    """_make_search_queries returns the right search URLs based on cookie config."""
+
+    def test_no_cookies_returns_only_ytsearch(self):
+        queries = _make_search_queries("Olchi-Detektive Kapitel 1", None)
+        assert len(queries) == 1
+        url, extra = queries[0]
+        assert url.startswith("ytsearch1:")
+        assert extra == {}
+
+    def test_cookies_returns_ytmusic_first_then_ytsearch(self):
+        queries = _make_search_queries("Olchi-Detektive Kapitel 1", "firefox")
+        assert len(queries) == 2
+        # First entry: YouTube Music
+        url0, extra0 = queries[0]
+        assert "music.youtube.com/search" in url0
+        assert extra0.get("playlistend") == 1
+        # Second entry: regular YouTube fallback
+        url1, extra1 = queries[1]
+        assert url1.startswith("ytsearch1:")
+        assert extra1 == {}
+
+    def test_cleans_special_characters(self):
+        queries = _make_search_queries("test: query! (hello)", None)
+        url, _ = queries[0]
+        # After "ytsearch1:" the special chars should be gone
+        payload = url.split(":", 1)[1]
+        assert ":" not in payload
+        assert "!" not in payload
+        assert "(" not in payload
+
+    def test_ytmusic_url_is_encoded(self):
+        queries = _make_search_queries("Olchi Detektive Hörbuch", "firefox")
+        url, _ = queries[0]
+        # Spaces should be encoded in URL
+        assert " " not in url.split("?q=")[1]
+
+
+class TestDownloadTrackYTMusicSearch:
+    """download_track uses YouTube Music search when cookies are set."""
+
+    def test_tries_ytmusic_url_first(self, tmp_path):
+        """With cookies, the first search attempt should use music.youtube.com."""
+        import yt_dlp as _yt_dlp
+
+        download_urls = []
+
+        def capture_download(urls):
+            download_urls.append(urls[0])
+            raise _yt_dlp.utils.DownloadError("stop")
+
+        with patch("yt_dlp.YoutubeDL") as mock_cls:
+            mock_cls.return_value.__enter__.return_value.download.side_effect = capture_download
+            mock_cls.return_value.__exit__.return_value = False
+
+            try:
+                download_track("Kapitel 1", "Olchi-Detektive", str(tmp_path),
+                               cookies_from_browser="firefox")
+            except RuntimeError:
+                pass
+
+        assert len(download_urls) >= 1
+        assert "music.youtube.com" in download_urls[0]
+
+    def test_falls_back_to_ytsearch_after_ytmusic_fails(self, tmp_path):
+        """When YT Music search fails, should fall back to regular ytsearch1."""
+        import yt_dlp as _yt_dlp
+
+        download_urls = []
+
+        def capture_download(urls):
+            download_urls.append(urls[0])
+            raise _yt_dlp.utils.DownloadError("stop")
+
+        with patch("yt_dlp.YoutubeDL") as mock_cls:
+            mock_cls.return_value.__enter__.return_value.download.side_effect = capture_download
+            mock_cls.return_value.__exit__.return_value = False
+
+            try:
+                download_track("Kapitel 1", "Olchi-Detektive", str(tmp_path),
+                               cookies_from_browser="firefox")
+            except RuntimeError:
+                pass
+
+        assert len(download_urls) == 2
+        assert "music.youtube.com" in download_urls[0]
+        assert download_urls[1].startswith("ytsearch1:")
