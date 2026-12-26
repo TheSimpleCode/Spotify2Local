@@ -64,10 +64,10 @@ def _make_search_queries(
 
     When *cookies_from_browser* is set the user has YouTube Music Premium,
     so we search YouTube Music first (where Premium-only content like
-    audiobooks is indexed) and fall back to regular YouTube.  The YouTube
-    Music entry uses ``format: "bestaudio*/best"`` because Premium content
-    often lacks a separate audio-only stream, and ``bestaudio*`` also
-    accepts combined video+audio formats (FFmpeg still extracts the audio).
+    audiobooks is indexed) and fall back to regular YouTube.  Format
+    selection is handled globally by :func:`_apply_cookie_opts`, which
+    removes the explicit format so yt-dlp can use its default player
+    clients (TVHTML5 returns working stream URLs for Premium content).
     """
     from urllib.parse import quote_plus
 
@@ -84,7 +84,6 @@ def _make_search_queries(
             {
                 "playlistend": 1,
                 "playlist_items": "1",
-                "format": "bestaudio*/best",
             },
         ))
 
@@ -99,9 +98,12 @@ def _apply_cookie_opts(ydl_opts: dict, cookies_from_browser: str | None) -> None
     ydl_opts["cookiesfrombrowser"] = (cookies_from_browser,)
     # EJS challenge solver for YouTube's anti-bot JS challenges
     ydl_opts["remote_components"] = {"ejs": "github"}
-    # YouTube Music Premium content often lacks separate audio-only streams.
-    # bestaudio* also accepts combined video+audio (FFmpeg still extracts audio).
-    ydl_opts["format"] = "bestaudio*/best"
+    # Remove explicit format so yt-dlp uses its default format selection.
+    # In Dec 2026, yt-dlp 2026.12.12's web_music player client returns
+    # broken format URLs for Premium content.  Without an explicit format,
+    # yt-dlp falls back to the TVHTML5 client which returns format 140
+    # (m4a) over HTTPS.  FFmpegExtractAudio still converts to MP3.
+    ydl_opts.pop("format", None)
     # Rate-limiting to avoid IP bans when authenticated
     ydl_opts["sleep_interval"] = 5
     ydl_opts["max_sleep_interval"] = 15

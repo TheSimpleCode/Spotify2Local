@@ -216,8 +216,13 @@ class TestDownloadTrackCookieAuth:
             assert "sleep_interval" in opts
             assert "max_sleep_interval" in opts
 
-    def test_flexible_format_when_cookies_set(self, tmp_path):
-        """With cookies, format should be bestaudio*/best (not bestaudio/best)."""
+    def test_no_format_when_cookies_set(self, tmp_path):
+        """With cookies, format should be removed so yt-dlp uses its default.
+
+        In December 2026, yt-dlp's web_music player client returns broken
+        format URLs.  Removing the explicit format lets yt-dlp fall back to
+        the TVHTML5 client which returns format 140 (m4a) over HTTPS.
+        """
         import yt_dlp as _yt_dlp
 
         with patch("yt_dlp.YoutubeDL") as mock_cls:
@@ -232,7 +237,7 @@ class TestDownloadTrackCookieAuth:
                 pass
 
             opts = mock_cls.call_args[0][0]
-            assert opts["format"] == "bestaudio*/best"
+            assert "format" not in opts
 
     def test_default_format_without_cookies(self, tmp_path):
         """Without cookies, format should be the standard bestaudio/best."""
@@ -324,11 +329,15 @@ class TestMakeSearchQueries:
         # Spaces should be encoded in URL
         assert " " not in url.split("?q=")[1]
 
-    def test_ytmusic_extra_opts_include_flexible_format(self):
-        """YouTube Music searches should use 'bestaudio*/best' format."""
+    def test_ytmusic_extra_opts_no_format_override(self):
+        """YouTube Music searches should NOT set a format override.
+
+        Format selection is handled globally by _apply_cookie_opts (which
+        removes the format key so yt-dlp uses its default player clients).
+        """
         queries = _make_search_queries("Kapitel 1", "firefox")
         _, extra = queries[0]
-        assert extra.get("format") == "bestaudio*/best"
+        assert "format" not in extra
 
     def test_direct_url_passed_as_is(self):
         """A query starting with http should be passed as-is, no wrapping."""
