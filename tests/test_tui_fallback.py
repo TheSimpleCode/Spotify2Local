@@ -217,3 +217,30 @@ class TestRunFallbackDownload:
             assert len(back_calls) == 1
         finally:
             patcher.stop()
+
+    @patch("spotify2local.tui.yt_downloader")
+    def test_exception_still_shows_back_button(self, mock_yt):
+        """Unexpected exception → error logged, back button still shown."""
+        screen, mock_app, patcher = _make_screen_with_tracks()
+        try:
+            screen._fallback_playlist_dir = Path("/tmp/test")
+            screen.log_result_text = MagicMock()
+            screen.show_back_button = MagicMock()
+            screen.update_status = MagicMock()
+
+            mock_yt.download_complete_album.side_effect = ImportError("no yt-dlp")
+
+            screen._run_fallback_download()
+
+            # Back button must be shown even after an exception
+            back_calls = [c for c in mock_app.call_from_thread.call_args_list
+                          if c[0][0] == screen.show_back_button]
+            assert len(back_calls) == 1
+
+            # Error should be logged
+            error_calls = [c for c in mock_app.call_from_thread.call_args_list
+                           if c[0][0] == screen.log_result_text]
+            assert len(error_calls) >= 1
+            assert "no yt-dlp" in error_calls[0][0][1]
+        finally:
+            patcher.stop()

@@ -319,38 +319,48 @@ class DownloadScreen(Screen):
 
     def _run_fallback_download(self) -> None:
         """Download the complete album as a single MP3 (runs in worker thread)."""
-        playlist_dir = self._fallback_playlist_dir
-        album = self.most_common_album(self.tracks)
-        artist = self.tracks[0].artist if self.tracks else ""
+        try:
+            playlist_dir = self._fallback_playlist_dir
+            album = self.most_common_album(self.tracks)
+            artist = self.tracks[0].artist if self.tracks else ""
 
-        self.app.call_from_thread(
-            self.update_status,
-            f"[yellow]Suche Komplett-Download für [bold]{album}[/bold]...[/yellow]",
-        )
-
-        result_path = yt_downloader.download_complete_album(artist, album, str(playlist_dir))
-
-        if result_path:
-            fname = Path(result_path).name
-            self.app.call_from_thread(
-                self.log_result_text,
-                f"[bold green]✓ Komplett-Download:[/bold green] {fname}",
-            )
             self.app.call_from_thread(
                 self.update_status,
-                f"[bold green]Done![/bold green] {fname} saved to {playlist_dir.name}",
+                f"[yellow]Suche Komplett-Download für [bold]{album}[/bold]...[/yellow]",
             )
-        else:
+
+            result_path = yt_downloader.download_complete_album(artist, album, str(playlist_dir))
+
+            if result_path:
+                fname = Path(result_path).name
+                self.app.call_from_thread(
+                    self.log_result_text,
+                    f"[bold green]✓ Komplett-Download:[/bold green] {fname}",
+                )
+                self.app.call_from_thread(
+                    self.update_status,
+                    f"[bold green]Done![/bold green] {fname} saved to {playlist_dir.name}",
+                )
+            else:
+                self.app.call_from_thread(
+                    self.log_result_text,
+                    "[red]✗ Komplett-Download fehlgeschlagen[/red]",
+                )
+                self.app.call_from_thread(
+                    self.update_status,
+                    "[bold red]Komplett-Download fehlgeschlagen.[/bold red]",
+                )
+        except Exception as exc:
             self.app.call_from_thread(
                 self.log_result_text,
-                "[red]✗ Komplett-Download fehlgeschlagen[/red]",
+                f"[red]Fehler: {exc}[/red]",
             )
             self.app.call_from_thread(
                 self.update_status,
                 "[bold red]Komplett-Download fehlgeschlagen.[/bold red]",
             )
-
-        self.app.call_from_thread(self.show_back_button)
+        finally:
+            self.app.call_from_thread(self.show_back_button)
 
     def log_result_text(self, text: str) -> None:
         """Append a free-form text line to the log view."""
