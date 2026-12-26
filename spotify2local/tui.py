@@ -1,5 +1,6 @@
 from __future__ import annotations
 import os
+from collections import Counter
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -151,6 +152,33 @@ class ManualUrlScreen(Screen[str]):
         if event.key == "escape":
             self.dismiss("")
 
+class ConfirmFallbackScreen(Screen[bool]):
+    """Modal asking whether to attempt a complete album download."""
+
+    def __init__(self, failed: int, total: int) -> None:
+        super().__init__()
+        self.failed = failed
+        self.total = total
+
+    def compose(self) -> ComposeResult:
+        yield Vertical(
+            Label(
+                f"[bold yellow]{self.failed} von {self.total} Tracks fehlgeschlagen[/bold yellow]\n\n"
+                "Komplett-Download versuchen?",
+                id="fallback-label",
+            ),
+            Horizontal(
+                Button("Ja", id="fallback-yes", variant="success"),
+                Button("Nein", id="fallback-no", variant="error"),
+                id="fallback-buttons",
+            ),
+            id="fallback-container",
+        )
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(event.button.id == "fallback-yes")
+
+
 class DownloadScreen(Screen):
     """Shows the progress of downloading a playlist."""
 
@@ -198,16 +226,28 @@ class DownloadScreen(Screen):
             playlist_dir = OUTPUT_DIR / safe_name
             playlist_dir.mkdir(parents=True, exist_ok=True)
 
+            failed_count = 0
             with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
                 futures = {
-                    executor.submit(self.download_and_tag, track, playlist_dir): track 
+                    executor.submit(self.download_and_tag, track, playlist_dir): track
                     for track in self.tracks
                 }
-                
+
                 for future in as_completed(futures):
                     success, track, error = future.result()
+                    if not success:
+                        failed_count += 1
                     self.app.call_from_thread(self.log_result, success, track, error)
-            
+
+            # --- Fallback: complete album download ---
+            self._fallback_failed = failed_count
+            self._fallback_total = len(self.tracks)
+            self._fallback_playlist_dir = playlist_dir
+
+            if self.should_offer_fallback(failed_count, len(self.tracks)):
+                self.app.call_from_thread(self._check_fallback)
+                return
+
             self.app.call_from_thread(self.update_status, f"[bold green]Done![/bold green] Files saved to {playlist_dir.name}")
             self.app.call_from_thread(self.show_back_button)
 
@@ -246,6 +286,96 @@ class DownloadScreen(Screen):
         btn = self.query_one("#back-btn", Button)
         btn.display = True
         btn.focus()
+
+    # ------------------------------------------------------------------
+    # Fallback: complete album / audiobook download
+    # ------------------------------------------------------------------
+
+    _fallback_failed: int = 0
+    _fallback_total: int = 0
+    _fallback_playlist_dir: Path | None = None
+
+    def _check_fallback(self) -> None:
+        """Called on the main thread after the download worker finishes.
+
+        If fallback is warranted, push the confirmation screen; otherwise
+        the pipeline already showed the final status.
+        """
+        if (
+            self._fallback_playlist_dir is not None
+            and self.should_offer_fallback(self._fallback_failed, self._fallback_total)
+        ):
+            self.app.push_screen(
+                ConfirmFallbackScreen(self._fallback_failed, self._fallback_total),
+                self._on_fallback_decision,
+            )
+
+    def _on_fallback_decision(self, confirmed: bool) -> None:
+        """Callback from :class:`ConfirmFallbackScreen`."""
+        if confirmed and self._fallback_playlist_dir is not None:
+            self.run_worker(self._run_fallback_download, thread=True)
+        else:
+            self.show_back_button()
+
+    def _run_fallback_download(self) -> None:
+        """Download the complete album as a single MP3 (runs in worker thread)."""
+        playlist_dir = self._fallback_playlist_dir
+        album = self.most_common_album(self.tracks)
+        artist = self.tracks[0].artist if self.tracks else ""
+
+        self.app.call_from_thread(
+            self.update_status,
+            f"[yellow]Suche Komplett-Download für [bold]{album}[/bold]...[/yellow]",
+        )
+
+        result_path = yt_downloader.download_complete_album(artist, album, str(playlist_dir))
+
+        if result_path:
+            fname = Path(result_path).name
+            self.app.call_from_thread(
+                self.log_result_text,
+                f"[bold green]✓ Komplett-Download:[/bold green] {fname}",
+            )
+            self.app.call_from_thread(
+                self.update_status,
+                f"[bold green]Done![/bold green] {fname} saved to {playlist_dir.name}",
+            )
+        else:
+            self.app.call_from_thread(
+                self.log_result_text,
+                "[red]✗ Komplett-Download fehlgeschlagen[/red]",
+            )
+            self.app.call_from_thread(
+                self.update_status,
+                "[bold red]Komplett-Download fehlgeschlagen.[/bold red]",
+            )
+
+        self.app.call_from_thread(self.show_back_button)
+
+    def log_result_text(self, text: str) -> None:
+        """Append a free-form text line to the log view."""
+        log = self.query_one("#log-view", ListView)
+        log.append(ListItem(Label(text)))
+        log.scroll_end()
+
+    # ------------------------------------------------------------------
+    # Fallback helpers (static)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def should_offer_fallback(failed: int, total: int) -> bool:
+        """Return ``True`` when the failure rate is **above** 80 %."""
+        if total == 0:
+            return False
+        return (failed / total) > 0.8
+
+    @staticmethod
+    def most_common_album(tracks: list[spotify_api.Track]) -> str:
+        """Return the most frequent album name among *tracks*, or ``""``."""
+        if not tracks:
+            return ""
+        counts = Counter(t.album for t in tracks)
+        return counts.most_common(1)[0][0]
 
     def download_and_tag(self, track: spotify_api.Track, playlist_dir: Path) -> tuple[bool, spotify_api.Track, str]:
         try:
