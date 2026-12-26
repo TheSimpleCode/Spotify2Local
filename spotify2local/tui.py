@@ -356,6 +356,7 @@ class DownloadScreen(Screen):
 
             result_path = yt_downloader.download_complete_album(
                 artist, album, str(playlist_dir), custom_query=query,
+                cookies_from_browser=self.app.cookies_from_browser,
             )
 
             if result_path:
@@ -416,7 +417,10 @@ class DownloadScreen(Screen):
 
     def download_and_tag(self, track: spotify_api.Track, playlist_dir: Path) -> tuple[bool, spotify_api.Track, str]:
         try:
-            mp3_path = yt_downloader.download_track(track.name, track.artist, playlist_dir)
+            mp3_path = yt_downloader.download_track(
+                track.name, track.artist, playlist_dir,
+                cookies_from_browser=self.app.cookies_from_browser,
+            )
             if not mp3_path: return False, track, "No file path"
             metadata.embed_metadata(Path(mp3_path), track.name, track.artist, track.album, track.art_url)
             return True, track, ""
@@ -488,13 +492,15 @@ class SetupScreen(Screen[bool]):
 
 class Spotify2LocalApp(App):
     """The full Spotify2Local TUI application."""
-    
+
     CSS_PATH = "App.css"
     playlists: list[spotify_api.PlaylistInfo] = []
-    
+    cookies_from_browser: str | None = None
+
     def on_mount(self) -> None:
         config_dir = Path.home() / ".spotify2local"
         load_dotenv(dotenv_path=config_dir / ".env")
+        self.cookies_from_browser = os.getenv("COOKIES_FROM_BROWSER") or None
         client_id = os.getenv("SPOTIPY_CLIENT_ID")
         client_secret = os.getenv("SPOTIPY_CLIENT_SECRET")
         if not client_id or not client_secret:

@@ -1,5 +1,6 @@
-"""Tests for fallback logic in DownloadScreen (tui.py)."""
+"""Tests for fallback logic and cookie-auth wiring in DownloadScreen (tui.py)."""
 
+import os
 from pathlib import Path
 from unittest.mock import MagicMock, PropertyMock, patch, call
 
@@ -200,10 +201,9 @@ class TestRunFallbackDownload:
 
             screen._run_fallback_download()
 
-            mock_yt.download_complete_album.assert_called_once_with(
-                "Author", "My Audiobook", str(Path("/tmp/test")),
-                custom_query="Author My Audiobook",
-            )
+            call_args = mock_yt.download_complete_album.call_args
+            assert call_args[0] == ("Author", "My Audiobook", str(Path("/tmp/test")))
+            assert call_args[1]["custom_query"] == "Author My Audiobook"
             # call_from_thread is used; check the calls it forwarded
             log_calls = [c for c in mock_app.call_from_thread.call_args_list
                          if c[0][0] == screen.log_result_text]
@@ -302,5 +302,90 @@ class TestRunFallbackDownload:
             error_calls = [c for c in mock_app.call_from_thread.call_args_list
                            if c[0][0] == screen.log_result_text]
             assert len(error_calls) >= 1
+        finally:
+            patcher.stop()
+
+
+# ---------------------------------------------------------------------------
+# Cookie-auth wiring tests
+# ---------------------------------------------------------------------------
+
+
+class TestCookieAuthWiring:
+    """DownloadScreen reads COOKIES_FROM_BROWSER and passes it through."""
+
+    @patch("spotify2local.tui.yt_downloader")
+    def test_fallback_passes_cookies_when_env_set(self, mock_yt):
+        """download_complete_album receives cookies_from_browser from env."""
+        screen, mock_app, patcher = _make_screen_with_tracks()
+        try:
+            screen._fallback_playlist_dir = Path("/tmp/test")
+            screen._fallback_query = "Author My Audiobook"
+            screen.log_result_text = MagicMock()
+            screen.show_back_button = MagicMock()
+            screen.update_status = MagicMock()
+
+            mock_app.cookies_from_browser = "firefox"
+            mock_yt.download_complete_album.return_value = "/tmp/test/file.mp3"
+
+            screen._run_fallback_download()
+
+            _, kwargs = mock_yt.download_complete_album.call_args
+            assert kwargs.get("cookies_from_browser") == "firefox"
+        finally:
+            patcher.stop()
+
+    @patch("spotify2local.tui.yt_downloader")
+    def test_fallback_no_cookies_when_not_set(self, mock_yt):
+        """download_complete_album receives None when env not set."""
+        screen, mock_app, patcher = _make_screen_with_tracks()
+        try:
+            screen._fallback_playlist_dir = Path("/tmp/test")
+            screen._fallback_query = "Author My Audiobook"
+            screen.log_result_text = MagicMock()
+            screen.show_back_button = MagicMock()
+            screen.update_status = MagicMock()
+
+            mock_app.cookies_from_browser = None
+            mock_yt.download_complete_album.return_value = None
+
+            screen._run_fallback_download()
+
+            _, kwargs = mock_yt.download_complete_album.call_args
+            assert kwargs.get("cookies_from_browser") is None
+        finally:
+            patcher.stop()
+
+    def test_download_and_tag_passes_cookies(self):
+        """download_track in download_and_tag receives cookies_from_browser."""
+        screen, mock_app, patcher = _make_screen_with_tracks()
+        try:
+            mock_app.cookies_from_browser = "firefox"
+
+            track = Track("Song", "Artist", "Album", "")
+            with patch("spotify2local.tui.yt_downloader") as mock_yt:
+                mock_yt.download_track.return_value = "/tmp/test/file.mp3"
+                with patch("spotify2local.tui.metadata"):
+                    screen.download_and_tag(track, Path("/tmp/test"))
+
+                _, kwargs = mock_yt.download_track.call_args
+                assert kwargs.get("cookies_from_browser") == "firefox"
+        finally:
+            patcher.stop()
+
+    def test_download_and_tag_no_cookies_by_default(self):
+        """download_track passes None when cookies not configured."""
+        screen, mock_app, patcher = _make_screen_with_tracks()
+        try:
+            mock_app.cookies_from_browser = None
+
+            track = Track("Song", "Artist", "Album", "")
+            with patch("spotify2local.tui.yt_downloader") as mock_yt:
+                mock_yt.download_track.return_value = "/tmp/test/file.mp3"
+                with patch("spotify2local.tui.metadata"):
+                    screen.download_and_tag(track, Path("/tmp/test"))
+
+                _, kwargs = mock_yt.download_track.call_args
+                assert kwargs.get("cookies_from_browser") is None
         finally:
             patcher.stop()
