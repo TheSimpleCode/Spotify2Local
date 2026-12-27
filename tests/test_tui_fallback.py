@@ -389,3 +389,61 @@ class TestCookieAuthWiring:
                 assert kwargs.get("cookies_from_browser") is None
         finally:
             patcher.stop()
+
+
+# ---------------------------------------------------------------------------
+# Progress callback wiring tests
+# ---------------------------------------------------------------------------
+
+
+class TestFallbackProgress:
+    """_run_fallback_download passes a progress callback to download_complete_album."""
+
+    @patch("spotify2local.tui.yt_downloader")
+    def test_progress_callback_passed(self, mock_yt):
+        """download_complete_album should receive a progress_callback."""
+        screen, mock_app, patcher = _make_screen_with_tracks()
+        try:
+            screen._fallback_playlist_dir = Path("/tmp/test")
+            screen._fallback_query = "Author My Audiobook"
+            screen.log_result_text = MagicMock()
+            screen.show_back_button = MagicMock()
+            screen.update_status = MagicMock()
+
+            mock_app.cookies_from_browser = "firefox"
+            mock_yt.download_complete_album.return_value = None
+
+            screen._run_fallback_download()
+
+            _, kwargs = mock_yt.download_complete_album.call_args
+            assert "progress_callback" in kwargs
+            assert kwargs["progress_callback"] is not None
+            assert callable(kwargs["progress_callback"])
+        finally:
+            patcher.stop()
+
+    def test_on_progress_playlist_item(self):
+        """_on_progress with playlist_item should call _update_fallback_progress."""
+        screen, mock_app, patcher = _make_screen_with_tracks()
+        try:
+            screen._on_progress({"type": "playlist_item", "item": 3, "total": 19})
+
+            # Should have called call_from_thread with _update_fallback_progress
+            mock_app.call_from_thread.assert_called_once_with(
+                screen._update_fallback_progress, 3, 19
+            )
+        finally:
+            patcher.stop()
+
+    def test_on_progress_download_percent(self):
+        """_on_progress with download_percent should update status text."""
+        screen, mock_app, patcher = _make_screen_with_tracks()
+        try:
+            screen._on_progress({"type": "download_percent", "percent": 45.3})
+
+            mock_app.call_from_thread.assert_called_once()
+            args = mock_app.call_from_thread.call_args[0]
+            assert args[0] == screen.update_status
+            assert "45%" in args[1]
+        finally:
+            patcher.stop()

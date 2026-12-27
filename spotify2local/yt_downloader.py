@@ -81,6 +81,52 @@ def _significant_words(text: str) -> set[str]:
     }
 
 
+# ---------------------------------------------------------------------------
+# Progress parsing — extract download progress from yt-dlp output
+# ---------------------------------------------------------------------------
+
+# Matches: [download] Downloading item 3 of 19
+_RE_PLAYLIST_ITEM = re.compile(
+    r"\[download\]\s+Downloading item\s+(\d+)\s+of\s+(\d+)"
+)
+
+# Matches: [download]  45.3% of ... or [download] 100% of ...
+_RE_DOWNLOAD_PERCENT = re.compile(
+    r"\[download\]\s+(\d+(?:\.\d+)?)%\s+of\s+"
+)
+
+
+def _parse_progress_line(line: str) -> dict | None:
+    """Parse a single yt-dlp stdout line for progress information.
+
+    Returns a dict with structured progress info, or ``None`` for
+    non-progress lines.
+
+    Two kinds of progress are recognised:
+
+    - ``playlist_item``: which item in a playlist is being downloaded.
+      Keys: ``type``, ``item`` (int), ``total`` (int).
+    - ``download_percent``: how far the current file download is.
+      Keys: ``type``, ``percent`` (float, 0–100).
+    """
+    m = _RE_PLAYLIST_ITEM.search(line)
+    if m:
+        return {
+            "type": "playlist_item",
+            "item": int(m.group(1)),
+            "total": int(m.group(2)),
+        }
+
+    m = _RE_DOWNLOAD_PERCENT.search(line)
+    if m:
+        return {
+            "type": "download_percent",
+            "percent": float(m.group(1)),
+        }
+
+    return None
+
+
 def _build_match_title(track_name: str) -> str | None:
     """Build a regex for yt-dlp's ``match_title`` / ``--match-title``.
 
@@ -148,6 +194,7 @@ def _run_yt_dlp_cli(
     outtmpl: str,
     cookies_from_browser: str,
     extra_cli_args: list[str] | None = None,
+    progress_callback: callable | None = None,
 ) -> bool:
     """Download via yt-dlp CLI subprocess.
 
@@ -155,6 +202,10 @@ def _run_yt_dlp_cli(
     correctly, whereas the Python API does not properly initialize the
     JS runtime.  Using the CLI guarantees the same behaviour as running
     ``yt-dlp`` from the terminal, which is known to work.
+
+    When *progress_callback* is provided, stdout is streamed line by line
+    and each progress line is parsed and forwarded.  The ``--quiet`` and
+    ``--no-warnings`` flags are omitted so yt-dlp prints its progress.
 
     Returns ``True`` when yt-dlp exits with code 0.
     """
@@ -164,11 +215,25 @@ def _run_yt_dlp_cli(
         "-x", "--audio-format", "mp3", "--audio-quality", "192",
         "--sleep-interval", "5", "--max-sleep-interval", "15",
         "-o", outtmpl,
-        "--quiet", "--no-warnings",
     ]
+
+    if not progress_callback:
+        cmd.extend(["--quiet", "--no-warnings"])
+
     if extra_cli_args:
         cmd.extend(extra_cli_args)
     cmd.append(url)
+
+    if progress_callback:
+        proc = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True,
+        )
+        for line in proc.stdout:
+            info = _parse_progress_line(line)
+            if info:
+                progress_callback(info)
+        return proc.wait() == 0
 
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     return result.returncode == 0
@@ -301,6 +366,7 @@ def download_complete_album(
     output_dir: str | Path = "downloads",
     custom_query: str | None = None,
     cookies_from_browser: str | None = None,
+    progress_callback: callable | None = None,
 ) -> str | None:
     """
     Search YouTube for a complete album or audiobook and download it as a
@@ -362,6 +428,7 @@ def download_complete_album(
         if cookies_from_browser:
             _run_yt_dlp_cli(
                 custom_query, playlist_outtmpl, cookies_from_browser,
+                progress_callback=progress_callback,
             )
         else:
             try:
@@ -397,7 +464,8 @@ def download_complete_album(
                 if extra_opts.get("playlist_items"):
                     cli_args.extend(["--playlist-items", extra_opts["playlist_items"]])
 
-                _run_yt_dlp_cli(search_url, outtmpl, cookies_from_browser, cli_args)
+                _run_yt_dlp_cli(search_url, outtmpl, cookies_from_browser, cli_args,
+                               progress_callback=progress_callback)
 
                 if expected_mp3.exists():
                     return str(expected_mp3)

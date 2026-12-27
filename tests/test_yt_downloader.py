@@ -11,6 +11,7 @@ from spotify2local.yt_downloader import (
     _make_search_queries,
     _significant_words,
     _build_match_title,
+    _parse_progress_line,
 )
 
 
@@ -677,3 +678,155 @@ class TestDownloadTrackYTMusicSearch:
         second_cmd = mock_sub.run.call_args_list[1][0][0]
         assert any("music.youtube.com" in arg for arg in first_cmd)
         assert any(arg.startswith("ytsearch1:") for arg in second_cmd)
+
+
+# ---------------------------------------------------------------------------
+# Progress parsing tests
+# ---------------------------------------------------------------------------
+
+
+class TestParseProgressLine:
+    """_parse_progress_line extracts progress info from yt-dlp output."""
+
+    def test_playlist_item_line(self):
+        info = _parse_progress_line("[download] Downloading item 3 of 19")
+        assert info is not None
+        assert info["type"] == "playlist_item"
+        assert info["item"] == 3
+        assert info["total"] == 19
+
+    def test_download_percent_line(self):
+        info = _parse_progress_line("[download]  45.3% of  1.98MiB at  2.50MiB/s ETA 00:01")
+        assert info is not None
+        assert info["type"] == "download_percent"
+        assert info["percent"] == pytest.approx(45.3)
+
+    def test_download_100_percent(self):
+        info = _parse_progress_line("[download] 100% of  1.98MiB in 00:01")
+        assert info is not None
+        assert info["type"] == "download_percent"
+        assert info["percent"] == pytest.approx(100.0)
+
+    def test_download_percent_with_dot_zero(self):
+        info = _parse_progress_line("[download] 100.0% of  1.98MiB in 00:01")
+        assert info is not None
+        assert info["percent"] == pytest.approx(100.0)
+
+    def test_non_progress_line_returns_none(self):
+        assert _parse_progress_line("[youtube] abc123: Downloading webpage") is None
+
+    def test_empty_line_returns_none(self):
+        assert _parse_progress_line("") is None
+
+    def test_extract_audio_line_returns_none(self):
+        assert _parse_progress_line("[ExtractAudio] Destination: /tmp/file.mp3") is None
+
+    def test_already_downloaded_line(self):
+        info = _parse_progress_line("[download] song.mp3 has already been downloaded")
+        assert info is None
+
+
+class TestRunYtDlpCliProgress:
+    """_run_yt_dlp_cli streams progress to callback when provided."""
+
+    def test_no_quiet_flags_when_callback_set(self):
+        """When a progress_callback is provided, --quiet and --no-warnings
+        should not be in the command."""
+        from spotify2local.yt_downloader import _run_yt_dlp_cli
+
+        with patch("spotify2local.yt_downloader.subprocess") as mock_sub:
+            mock_proc = MagicMock()
+            mock_proc.stdout = iter([])
+            mock_proc.wait.return_value = 0
+            mock_sub.Popen.return_value = mock_proc
+
+            _run_yt_dlp_cli(
+                "ytsearch1:test", "%(title)s.%(ext)s", "firefox",
+                progress_callback=lambda info: None,
+            )
+
+            cmd = mock_sub.Popen.call_args[0][0]
+            assert "--quiet" not in cmd
+            assert "--no-warnings" not in cmd
+
+    def test_quiet_flags_when_no_callback(self):
+        """Without a callback, --quiet and --no-warnings should be present."""
+        from spotify2local.yt_downloader import _run_yt_dlp_cli
+
+        with patch("spotify2local.yt_downloader.subprocess") as mock_sub:
+            mock_sub.run.return_value = MagicMock(returncode=0)
+
+            _run_yt_dlp_cli(
+                "ytsearch1:test", "%(title)s.%(ext)s", "firefox",
+            )
+
+            cmd = mock_sub.run.call_args[0][0]
+            assert "--quiet" in cmd
+
+    def test_callback_receives_progress_events(self):
+        """The callback should be called with parsed progress info."""
+        from spotify2local.yt_downloader import _run_yt_dlp_cli
+
+        events = []
+
+        with patch("spotify2local.yt_downloader.subprocess") as mock_sub:
+            mock_proc = MagicMock()
+            mock_proc.stdout = iter([
+                "[download] Downloading item 1 of 5\n",
+                "[download]  50.0% of  2.00MiB at  1.00MiB/s ETA 00:01\n",
+                "[download] 100% of  2.00MiB in 00:02\n",
+                "[download] Downloading item 2 of 5\n",
+            ])
+            mock_proc.wait.return_value = 0
+            mock_sub.Popen.return_value = mock_proc
+
+            _run_yt_dlp_cli(
+                "https://music.youtube.com/playlist?list=test",
+                "%(title)s.%(ext)s", "firefox",
+                progress_callback=lambda info: events.append(info),
+            )
+
+        assert len(events) == 4
+        assert events[0]["type"] == "playlist_item"
+        assert events[0]["item"] == 1
+        assert events[0]["total"] == 5
+        assert events[1]["type"] == "download_percent"
+        assert events[1]["percent"] == pytest.approx(50.0)
+
+
+class TestDownloadCompleteAlbumProgress:
+    """download_complete_album passes progress_callback to _run_yt_dlp_cli."""
+
+    def test_callback_forwarded_to_cli(self, tmp_path):
+        """progress_callback should reach _run_yt_dlp_cli."""
+        callback = MagicMock()
+
+        with patch("spotify2local.yt_downloader._run_yt_dlp_cli") as mock_cli:
+            mock_cli.return_value = True
+            # Create a fake mp3 so it returns success
+            (tmp_path / "test.mp3").touch()
+
+            download_complete_album(
+                "Artist", "Album", str(tmp_path),
+                custom_query="https://music.youtube.com/playlist?list=test",
+                cookies_from_browser="firefox",
+                progress_callback=callback,
+            )
+
+            _, kwargs = mock_cli.call_args
+            assert kwargs.get("progress_callback") is callback
+
+    def test_no_callback_by_default(self, tmp_path):
+        """When no callback is passed, _run_yt_dlp_cli gets None."""
+        with patch("spotify2local.yt_downloader._run_yt_dlp_cli") as mock_cli:
+            mock_cli.return_value = True
+            (tmp_path / "test.mp3").touch()
+
+            download_complete_album(
+                "Artist", "Album", str(tmp_path),
+                custom_query="https://music.youtube.com/playlist?list=test",
+                cookies_from_browser="firefox",
+            )
+
+            _, kwargs = mock_cli.call_args
+            assert kwargs.get("progress_callback") is None

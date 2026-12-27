@@ -337,6 +337,39 @@ class DownloadScreen(Screen):
         else:
             self.show_back_button()
 
+    def _on_progress(self, info: dict) -> None:
+        """Handle a progress event from yt-dlp (called from worker thread)."""
+        if info["type"] == "playlist_item":
+            item = info["item"]
+            total = info["total"]
+            self.app.call_from_thread(self._update_fallback_progress, item, total)
+        elif info["type"] == "download_percent":
+            # Per-file percent — update status text only
+            pct = info["percent"]
+            self.app.call_from_thread(
+                self.update_status,
+                f"[yellow]Downloading... {pct:.0f}%[/yellow]",
+            )
+
+    def _update_fallback_progress(self, item: int, total: int) -> None:
+        """Update the progress bar for playlist download (called on main thread)."""
+        prog = self.query_one("#download-progress", ProgressBar)
+        prog.total = total
+        prog.progress = item - 1  # item N starts, so N-1 are done
+        pct = int((item - 1) / total * 100) if total else 0
+        self.update_status(
+            f"[yellow]Downloading {item}/{total} ({pct}%)...[/yellow]"
+        )
+        self.log_result_text(
+            f"[cyan]⬇ Datei {item} von {total}[/cyan]"
+        )
+
+    def _finish_fallback_progress(self) -> None:
+        """Set the progress bar to 100% (called on main thread)."""
+        prog = self.query_one("#download-progress", ProgressBar)
+        if prog.total:
+            prog.progress = prog.total
+
     def _run_fallback_download(self) -> None:
         """Download the complete album as a single MP3 (runs in worker thread)."""
         try:
@@ -357,9 +390,12 @@ class DownloadScreen(Screen):
             result_path = yt_downloader.download_complete_album(
                 artist, album, str(playlist_dir), custom_query=query,
                 cookies_from_browser=self.app.cookies_from_browser,
+                progress_callback=self._on_progress,
             )
 
             if result_path:
+                # Mark progress as complete
+                self.app.call_from_thread(self._finish_fallback_progress)
                 # Count how many mp3 files were downloaded (URL playlists
                 # create multiple files).
                 mp3_files = list(playlist_dir.glob("*.mp3"))
