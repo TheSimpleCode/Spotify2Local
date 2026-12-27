@@ -172,7 +172,7 @@ class ConfirmFallbackScreen(Screen[str | None]):
                 "Komplett-Download versuchen?",
                 id="fallback-label",
             ),
-            Label("[dim]Suchbegriff (anpassbar):[/dim]"),
+            Label("[dim]Suchbegriff oder YouTube Music Playlist-URL:[/dim]"),
             Input(value=self.suggested_query, id="fallback-query"),
             Horizontal(
                 Button("Ja", id="fallback-yes", variant="success"),
@@ -360,15 +360,28 @@ class DownloadScreen(Screen):
             )
 
             if result_path:
-                fname = Path(result_path).name
-                self.app.call_from_thread(
-                    self.log_result_text,
-                    f"[bold green]✓ Komplett-Download:[/bold green] {fname}",
-                )
-                self.app.call_from_thread(
-                    self.update_status,
-                    f"[bold green]Done![/bold green] {fname} saved to {playlist_dir.resolve()}",
-                )
+                # Count how many mp3 files were downloaded (URL playlists
+                # create multiple files).
+                mp3_files = list(playlist_dir.glob("*.mp3"))
+                if len(mp3_files) > 1:
+                    self.app.call_from_thread(
+                        self.log_result_text,
+                        f"[bold green]✓ Komplett-Download:[/bold green] {len(mp3_files)} Dateien",
+                    )
+                    self.app.call_from_thread(
+                        self.update_status,
+                        f"[bold green]Done![/bold green] {len(mp3_files)} Dateien gespeichert in {playlist_dir.resolve()}",
+                    )
+                else:
+                    fname = Path(result_path).name
+                    self.app.call_from_thread(
+                        self.log_result_text,
+                        f"[bold green]✓ Komplett-Download:[/bold green] {fname}",
+                    )
+                    self.app.call_from_thread(
+                        self.update_status,
+                        f"[bold green]Done![/bold green] {fname} saved to {playlist_dir.resolve()}",
+                    )
             else:
                 self.app.call_from_thread(
                     self.log_result_text,

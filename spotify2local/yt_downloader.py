@@ -100,10 +100,9 @@ def _run_yt_dlp_cli(
 ) -> bool:
     """Download via yt-dlp CLI subprocess.
 
-    The CLI's initialization handles ``--remote-components`` (EJS runtime
-    setup) correctly, whereas the Python API's ``remote_components``
-    parameter does not trigger the full setup path needed for YouTube's
-    JS challenges.  Using the CLI guarantees the same behaviour as running
+    The CLI handles cookie authentication and JS challenges (via Node.js)
+    correctly, whereas the Python API does not properly initialize the
+    JS runtime.  Using the CLI guarantees the same behaviour as running
     ``yt-dlp`` from the terminal, which is known to work.
 
     Returns ``True`` when yt-dlp exits with code 0.
@@ -112,7 +111,6 @@ def _run_yt_dlp_cli(
         sys.executable, "-m", "yt_dlp",
         "--cookies-from-browser", cookies_from_browser,
         "-x", "--audio-format", "mp3", "--audio-quality", "192",
-        "--remote-components", "ejs:github",
         "--sleep-interval", "5", "--max-sleep-interval", "15",
         "-o", outtmpl,
         "--quiet", "--no-warnings",
@@ -292,6 +290,40 @@ def download_complete_album(
         ]
 
     outtmpl = str(output_path / f"{safe_name}.%(ext)s")
+
+    # -------------------------------------------------------------------
+    # Direct playlist URL: download each track with its own filename.
+    # This is the most reliable approach for YouTube Music Premium content
+    # (audiobooks, albums behind the paywall).
+    # -------------------------------------------------------------------
+    if custom_query and custom_query.startswith("http"):
+        playlist_outtmpl = str(output_path / "%(title)s.%(ext)s")
+
+        if cookies_from_browser:
+            _run_yt_dlp_cli(
+                custom_query, playlist_outtmpl, cookies_from_browser,
+            )
+        else:
+            try:
+                with yt_dlp.YoutubeDL({
+                    "format": "bestaudio/best",
+                    "postprocessors": [{
+                        "key": "FFmpegExtractAudio",
+                        "preferredcodec": "mp3",
+                        "preferredquality": "192",
+                    }],
+                    "outtmpl": playlist_outtmpl,
+                    "quiet": True,
+                    "no_warnings": True,
+                }) as ydl:
+                    ydl.download([custom_query])
+            except Exception:
+                pass
+
+        mp3_files = sorted(output_path.glob("*.mp3"))
+        if mp3_files:
+            return str(mp3_files[0])
+        return None
 
     # -------------------------------------------------------------------
     # Cookie-authenticated path: use yt-dlp CLI subprocess.

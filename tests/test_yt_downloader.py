@@ -216,9 +216,8 @@ class TestDownloadTrackCookieAuth:
             assert cmd[0] == sys.executable
             assert cmd[1:3] == ["-m", "yt_dlp"]
 
-    def test_subprocess_has_cookie_and_ejs_flags(self, tmp_path):
-        """The subprocess command must include --cookies-from-browser and
-        --remote-components ejs:github flags."""
+    def test_subprocess_has_cookie_flag(self, tmp_path):
+        """The subprocess command must include --cookies-from-browser."""
         with patch("spotify2local.yt_downloader.subprocess") as mock_sub:
             mock_sub.run.return_value = MagicMock(returncode=1)
 
@@ -232,9 +231,8 @@ class TestDownloadTrackCookieAuth:
             assert "--cookies-from-browser" in cmd
             idx = cmd.index("--cookies-from-browser")
             assert cmd[idx + 1] == "firefox"
-            assert "--remote-components" in cmd
-            idx = cmd.index("--remote-components")
-            assert cmd[idx + 1] == "ejs:github"
+            # Node.js handles JS challenges — no --remote-components needed
+            assert "--remote-components" not in cmd
 
     def test_subprocess_has_audio_extraction_flags(self, tmp_path):
         """The subprocess command must include -x --audio-format mp3."""
@@ -326,6 +324,105 @@ class TestDownloadCompleteAlbumCookieAuth:
 
             opts = mock_cls.call_args[0][0]
             assert "cookiesfrombrowser" not in opts
+
+
+class TestDownloadCompleteAlbumPlaylistURL:
+    """Direct YouTube Music playlist URLs download individual tracks."""
+
+    def test_url_uses_per_track_outtmpl(self, tmp_path):
+        """When custom_query is a URL, outtmpl should use %(title)s for
+        per-track filenames, NOT the fixed artist-album name."""
+        with patch("spotify2local.yt_downloader.subprocess") as mock_sub:
+            mock_sub.run.return_value = MagicMock(returncode=0)
+
+            download_complete_album(
+                "Artist", "Album", str(tmp_path),
+                custom_query="https://music.youtube.com/playlist?list=OLAK5uy_test",
+                cookies_from_browser="firefox",
+            )
+
+            cmd = mock_sub.run.call_args[0][0]
+            # Find the -o argument
+            idx = cmd.index("-o")
+            outtmpl = cmd[idx + 1]
+            assert "%(title)s" in outtmpl
+            assert "Artist - Album" not in outtmpl
+
+    def test_url_no_playlist_limit(self, tmp_path):
+        """When custom_query is a URL, should NOT limit playlist items."""
+        with patch("spotify2local.yt_downloader.subprocess") as mock_sub:
+            mock_sub.run.return_value = MagicMock(returncode=0)
+
+            download_complete_album(
+                "Artist", "Album", str(tmp_path),
+                custom_query="https://music.youtube.com/playlist?list=OLAK5uy_test",
+                cookies_from_browser="firefox",
+            )
+
+            cmd = mock_sub.run.call_args[0][0]
+            assert "--playlist-end" not in cmd
+            assert "--playlist-items" not in cmd
+
+    def test_url_returns_first_mp3_on_success(self, tmp_path):
+        """When URL download creates mp3 files, return the first one."""
+        def fake_run(*args, **kwargs):
+            (tmp_path / "Kapitel 1.mp3").write_bytes(b"fake1")
+            (tmp_path / "Kapitel 2.mp3").write_bytes(b"fake2")
+            return MagicMock(returncode=0)
+
+        with patch("spotify2local.yt_downloader.subprocess") as mock_sub:
+            mock_sub.run.side_effect = fake_run
+
+            result = download_complete_album(
+                "Artist", "Album", str(tmp_path),
+                custom_query="https://music.youtube.com/playlist?list=OLAK5uy_test",
+                cookies_from_browser="firefox",
+            )
+
+        assert result is not None
+        assert result.endswith(".mp3")
+
+    def test_url_returns_none_on_no_files(self, tmp_path):
+        """When URL download produces no mp3 files, return None."""
+        with patch("spotify2local.yt_downloader.subprocess") as mock_sub:
+            mock_sub.run.return_value = MagicMock(returncode=1)
+
+            result = download_complete_album(
+                "Artist", "Album", str(tmp_path),
+                custom_query="https://music.youtube.com/playlist?list=OLAK5uy_test",
+                cookies_from_browser="firefox",
+            )
+
+        assert result is None
+
+    def test_url_without_cookies_uses_python_api(self, tmp_path):
+        """When custom_query is a URL but no cookies, use Python API."""
+        with patch("yt_dlp.YoutubeDL") as mock_cls:
+            mock_cls.return_value.__enter__.return_value.download.return_value = 0
+            mock_cls.return_value.__exit__.return_value = False
+
+            download_complete_album(
+                "Artist", "Album", str(tmp_path),
+                custom_query="https://www.youtube.com/playlist?list=PL_test",
+            )
+
+            assert mock_cls.called
+            opts = mock_cls.call_args[0][0]
+            assert "%(title)s" in opts["outtmpl"]
+
+    def test_url_no_remote_components_flag(self, tmp_path):
+        """URL download should NOT include --remote-components (Node.js handles JS)."""
+        with patch("spotify2local.yt_downloader.subprocess") as mock_sub:
+            mock_sub.run.return_value = MagicMock(returncode=0)
+
+            download_complete_album(
+                "Artist", "Album", str(tmp_path),
+                custom_query="https://music.youtube.com/playlist?list=OLAK5uy_test",
+                cookies_from_browser="firefox",
+            )
+
+            cmd = mock_sub.run.call_args[0][0]
+            assert "--remote-components" not in cmd
 
 
 # ---------------------------------------------------------------------------
