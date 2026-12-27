@@ -22,7 +22,7 @@ from . import metadata
 # Constants
 # ---------------------------------------------------------------------------
 
-OUTPUT_DIR = Path("downloads")
+OUTPUT_DIR = Path.home() / "Downloads" / "Spotify2Local"
 MAX_WORKERS = 1
 
 # ---------------------------------------------------------------------------
@@ -259,7 +259,7 @@ class DownloadScreen(Screen):
                 self.app.call_from_thread(self._check_fallback)
                 return
 
-            self.app.call_from_thread(self.update_status, f"[bold green]Done![/bold green] Files saved to {playlist_dir.name}")
+            self.app.call_from_thread(self.update_status, f"[bold green]Done![/bold green] Files saved to {playlist_dir.resolve()}")
             self.app.call_from_thread(self.show_back_button)
 
         except Exception as exc:
@@ -367,7 +367,7 @@ class DownloadScreen(Screen):
                 )
                 self.app.call_from_thread(
                     self.update_status,
-                    f"[bold green]Done![/bold green] {fname} saved to {playlist_dir.name}",
+                    f"[bold green]Done![/bold green] {fname} saved to {playlist_dir.resolve()}",
                 )
             else:
                 self.app.call_from_thread(
