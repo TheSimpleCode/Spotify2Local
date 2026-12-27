@@ -239,6 +239,50 @@ class TestDownloadTrackCookieAuth:
             opts = mock_cls.call_args[0][0]
             assert "format" not in opts
 
+    def test_player_client_set_when_cookies(self, tmp_path):
+        """With cookies, extractor_args should force tv/web_embedded clients.
+
+        In yt-dlp 2026.x, authenticated sessions switch to a deno-dependent
+        player client by default.  Without deno, no formats are returned.
+        Setting player_client=tv,web_embedded bypasses this.
+        """
+        import yt_dlp as _yt_dlp
+
+        with patch("yt_dlp.YoutubeDL") as mock_cls:
+            mock_cls.return_value.__enter__.return_value.download.side_effect = (
+                _yt_dlp.utils.DownloadError("stop")
+            )
+            mock_cls.return_value.__exit__.return_value = False
+
+            try:
+                download_track("Song", "Artist", str(tmp_path), cookies_from_browser="firefox")
+            except RuntimeError:
+                pass
+
+            opts = mock_cls.call_args[0][0]
+            assert "extractor_args" in opts
+            pc = opts["extractor_args"]["youtube"]["player_client"]
+            assert "tv" in pc
+            assert "web_embedded" in pc
+
+    def test_no_player_client_without_cookies(self, tmp_path):
+        """Without cookies, extractor_args should NOT be set."""
+        import yt_dlp as _yt_dlp
+
+        with patch("yt_dlp.YoutubeDL") as mock_cls:
+            mock_cls.return_value.__enter__.return_value.download.side_effect = (
+                _yt_dlp.utils.DownloadError("stop")
+            )
+            mock_cls.return_value.__exit__.return_value = False
+
+            try:
+                download_track("Song", "Artist", str(tmp_path))
+            except RuntimeError:
+                pass
+
+            opts = mock_cls.call_args[0][0]
+            assert "extractor_args" not in opts
+
     def test_default_format_without_cookies(self, tmp_path):
         """Without cookies, format should be the standard bestaudio/best."""
         import yt_dlp as _yt_dlp

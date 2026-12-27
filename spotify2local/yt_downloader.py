@@ -99,11 +99,16 @@ def _apply_cookie_opts(ydl_opts: dict, cookies_from_browser: str | None) -> None
     # EJS challenge solver for YouTube's anti-bot JS challenges
     ydl_opts["remote_components"] = {"ejs": "github"}
     # Remove explicit format so yt-dlp uses its default format selection.
-    # In Dec 2026, yt-dlp 2026.12.12's web_music player client returns
-    # broken format URLs for Premium content.  Without an explicit format,
-    # yt-dlp falls back to the TVHTML5 client which returns format 140
-    # (m4a) over HTTPS.  FFmpegExtractAudio still converts to MP3.
     ydl_opts.pop("format", None)
+    # In yt-dlp 2026.x, authenticated sessions switch the default player
+    # client set to one that requires the deno runtime.  Without deno
+    # installed, no formats are returned and every download fails with
+    # "Requested format is not available".  Explicitly requesting the tv
+    # and web_embedded clients bypasses this — both return audio formats
+    # (e.g. format 140 m4a) over HTTPS without needing deno.
+    ydl_opts["extractor_args"] = {
+        "youtube": {"player_client": ["tv", "web_embedded"]},
+    }
     # Rate-limiting to avoid IP bans when authenticated
     ydl_opts["sleep_interval"] = 5
     ydl_opts["max_sleep_interval"] = 15
