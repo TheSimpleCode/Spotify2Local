@@ -4,7 +4,8 @@ from collections import Counter
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from textual.app import App, ComposeResult
+from typing import Iterable
+from textual.app import App, ComposeResult, SystemCommand
 from textual.widgets import Input, ListView, ListItem, Footer, Label, Static, ProgressBar, Button
 from textual.containers import Vertical, Horizontal, Container
 from textual.binding import Binding
@@ -724,6 +725,18 @@ class Spotify2LocalApp(App):
     CSS_PATH = "App.css"
     playlists: list[spotify_api.PlaylistInfo] = []
     cookies_from_browser: str | None = None
+
+    def get_system_commands(self, screen: Screen) -> Iterable[SystemCommand]:
+        yield from super().get_system_commands(screen)
+        yield SystemCommand(
+            "URL Download",
+            "Download audio from a YouTube/YouTube Music URL",
+            self._open_url_download,
+        )
+
+    def _open_url_download(self) -> None:
+        """Open the URL download screen from the command palette."""
+        self.push_screen(UrlDownloadScreen(), self.handle_download_finished)
 
     def on_mount(self) -> None:
         config_dir = Path.home() / ".spotify2local"
