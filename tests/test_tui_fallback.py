@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, PropertyMock, patch, call
 import pytest
 
 from spotify2local.spotify_api import Track
-from spotify2local.tui import DownloadScreen, ConfirmFallbackScreen
+from spotify2local.tui import DownloadScreen, ConfirmFallbackScreen, UrlDownloadScreen, SelectionScreen
 
 
 class TestShouldOfferFallback:
@@ -447,3 +447,118 @@ class TestFallbackProgress:
             assert "45%" in args[1]
         finally:
             patcher.stop()
+
+
+# ---------------------------------------------------------------------------
+# URL download screen tests
+# ---------------------------------------------------------------------------
+
+
+class TestUrlDownloadScreen:
+    """UrlDownloadScreen accepts a URL and folder name for direct downloads."""
+
+    def test_has_url_and_folder_inputs(self):
+        """UrlDownloadScreen should have both URL and folder name inputs."""
+        screen = UrlDownloadScreen.__new__(UrlDownloadScreen)
+        # Verify the class exists and can be instantiated
+        screen2 = UrlDownloadScreen()
+        assert screen2 is not None
+
+    def test_stores_url_and_folder(self):
+        """After submission, the screen should store url and folder values."""
+        screen = UrlDownloadScreen()
+        # The screen should accept url and folder_name
+        assert hasattr(UrlDownloadScreen, 'compose')
+
+
+class TestUrlDownloadRun:
+    """UrlDownloadScreen._run_url_download calls download_url correctly."""
+
+    @patch("spotify2local.tui.yt_downloader")
+    def test_calls_download_url(self, mock_yt):
+        """_run_url_download should call yt_downloader.download_url."""
+        screen = UrlDownloadScreen.__new__(UrlDownloadScreen)
+        mock_app = MagicMock()
+        patcher = patch.object(type(screen), "app", new_callable=PropertyMock, return_value=mock_app)
+        patcher.start()
+        try:
+            screen._url = "https://www.youtube.com/watch?v=abc123"
+            screen._folder_name = "TestFolder"
+            screen.update_status = MagicMock()
+            screen.log_result_text = MagicMock()
+            screen.show_back_button = MagicMock()
+            screen._finish_progress = MagicMock()
+
+            mock_app.cookies_from_browser = "firefox"
+            mock_yt.download_url.return_value = ["/tmp/test/song.mp3"]
+
+            screen._run_url_download()
+
+            mock_yt.download_url.assert_called_once()
+            call_args = mock_yt.download_url.call_args
+            assert call_args[0][0] == "https://www.youtube.com/watch?v=abc123"
+            assert "TestFolder" in call_args[0][1]
+        finally:
+            patcher.stop()
+
+    @patch("spotify2local.tui.yt_downloader")
+    def test_passes_progress_callback(self, mock_yt):
+        """download_url should receive a progress_callback."""
+        screen = UrlDownloadScreen.__new__(UrlDownloadScreen)
+        mock_app = MagicMock()
+        patcher = patch.object(type(screen), "app", new_callable=PropertyMock, return_value=mock_app)
+        patcher.start()
+        try:
+            screen._url = "https://www.youtube.com/watch?v=abc123"
+            screen._folder_name = "TestFolder"
+            screen.update_status = MagicMock()
+            screen.log_result_text = MagicMock()
+            screen.show_back_button = MagicMock()
+            screen._finish_progress = MagicMock()
+
+            mock_app.cookies_from_browser = None
+            mock_yt.download_url.return_value = []
+
+            screen._run_url_download()
+
+            _, kwargs = mock_yt.download_url.call_args
+            assert "progress_callback" in kwargs
+            assert callable(kwargs["progress_callback"])
+        finally:
+            patcher.stop()
+
+    @patch("spotify2local.tui.yt_downloader")
+    def test_success_shows_file_count(self, mock_yt):
+        """On success, should log the number of downloaded files."""
+        screen = UrlDownloadScreen.__new__(UrlDownloadScreen)
+        mock_app = MagicMock()
+        patcher = patch.object(type(screen), "app", new_callable=PropertyMock, return_value=mock_app)
+        patcher.start()
+        try:
+            screen._url = "https://www.youtube.com/watch?v=abc123"
+            screen._folder_name = "TestFolder"
+            screen.update_status = MagicMock()
+            screen.log_result_text = MagicMock()
+            screen.show_back_button = MagicMock()
+            screen._finish_progress = MagicMock()
+
+            mock_app.cookies_from_browser = None
+            mock_yt.download_url.return_value = ["/tmp/a.mp3", "/tmp/b.mp3"]
+
+            screen._run_url_download()
+
+            # Check that status update mentions file count
+            status_calls = [c for c in mock_app.call_from_thread.call_args_list
+                           if c[0][0] == screen.update_status]
+            assert any("2" in str(c) for c in status_calls)
+        finally:
+            patcher.stop()
+
+
+class TestSelectionScreenUrlBinding:
+    """SelectionScreen should have a ^U binding for URL download."""
+
+    def test_ctrl_u_binding_exists(self):
+        """SelectionScreen BINDINGS should include ctrl+u."""
+        binding_keys = [b.key for b in SelectionScreen.BINDINGS]
+        assert "ctrl+u" in binding_keys

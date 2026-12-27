@@ -504,3 +504,64 @@ def download_complete_album(
                 return str(expected_mp3)
 
     return None
+
+
+# ---------------------------------------------------------------------------
+# Direct URL download
+# ---------------------------------------------------------------------------
+
+def download_url(
+    url: str,
+    output_dir: str | Path,
+    cookies_from_browser: str | None = None,
+    progress_callback: callable | None = None,
+) -> list[str]:
+    """Download audio from a URL (video or playlist) into *output_dir*.
+
+    Each track is saved with its original title as filename.  This is the
+    backend for the ``^U`` shortcut in the TUI which lets the user paste
+    any YouTube / YouTube Music URL and choose the target folder.
+
+    Args:
+        url:                 The URL to download (video, playlist, album).
+        output_dir:          Directory where MP3 files are saved.
+        cookies_from_browser: Browser name for cookie authentication, or
+                              ``None`` for unauthenticated downloads.
+        progress_callback:   Optional callable receiving progress dicts
+                             (see :func:`_parse_progress_line`).
+
+    Returns:
+        A list of absolute paths to the downloaded MP3 files, or an empty
+        list if the download failed.
+    """
+    import yt_dlp  # noqa: PLC0415
+
+    output_path = Path(output_dir)
+    output_path.mkdir(parents=True, exist_ok=True)
+
+    outtmpl = str(output_path / "%(title)s.%(ext)s")
+
+    if cookies_from_browser:
+        _run_yt_dlp_cli(
+            url, outtmpl, cookies_from_browser,
+            progress_callback=progress_callback,
+        )
+    else:
+        try:
+            with yt_dlp.YoutubeDL({
+                "format": "bestaudio/best",
+                "postprocessors": [{
+                    "key": "FFmpegExtractAudio",
+                    "preferredcodec": "mp3",
+                    "preferredquality": "192",
+                }],
+                "outtmpl": outtmpl,
+                "quiet": True,
+                "no_warnings": True,
+            }) as ydl:
+                ydl.download([url])
+        except Exception:
+            pass
+
+    mp3_files = sorted(output_path.glob("*.mp3"))
+    return [str(f) for f in mp3_files]

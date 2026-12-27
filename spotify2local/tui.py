@@ -58,10 +58,11 @@ class PlaylistItem(ListItem):
 
 class SelectionScreen(Screen[spotify_api.PlaylistInfo | str]):
     """The main playlist selection screen."""
-    
+
     BINDINGS = [
         Binding("escape", "app.quit", "Exit"),
         Binding("enter", "select", "Select"),
+        Binding("ctrl+u", "url_download", "^U URL"),
         Binding("up", "cursor_up", "Up", show=False),
         Binding("down", "cursor_down", "Down", show=False),
     ]
@@ -75,7 +76,7 @@ class SelectionScreen(Screen[spotify_api.PlaylistInfo | str]):
             Banner(),
             Input(placeholder="Search your playlists...", id="search-input"),
             ListView(id="playlist-list"),
-            Static("Enter: Select | Esc: Exit | 0: Enter URL Manually", id="help-text"),
+            Static("Enter: Select | ^U: URL Download | Esc: Exit | 0: Spotify URL", id="help-text"),
             id="container"
         )
         yield Footer()
@@ -128,6 +129,10 @@ class SelectionScreen(Screen[spotify_api.PlaylistInfo | str]):
         list_view = self.query_one(ListView)
         if list_view.highlighted_child:
             self.dismiss(list_view.highlighted_child.playlist)
+
+    def action_url_download(self) -> None:
+        """Open the URL download screen (^U)."""
+        self.dismiss("url_download")
 
 class ManualUrlScreen(Screen[str]):
     """Screen for entering a manual Spotify URL."""
@@ -188,6 +193,180 @@ class ConfirmFallbackScreen(Screen[str | None]):
             self.dismiss(query or None)
         else:
             self.dismiss(None)
+
+
+class UrlDownloadScreen(Screen):
+    """Screen for downloading from a direct URL with a custom folder name.
+
+    Opened via ``^U`` from the selection screen.  The user enters a URL
+    (YouTube / YouTube Music) and a folder name.  Downloads are saved to
+    ``OUTPUT_DIR / folder_name`` with a progress bar.
+    """
+
+    BINDINGS = [
+        Binding("escape", "back", "Back", show=False),
+    ]
+
+    _url: str = ""
+    _folder_name: str = ""
+
+    def compose(self) -> ComposeResult:
+        yield Vertical(
+            Banner(),
+            Label("[bold cyan]URL Download[/bold cyan]"),
+            Label("[dim]YouTube / YouTube Music URL:[/dim]"),
+            Input(placeholder="https://music.youtube.com/playlist?list=...", id="url-input"),
+            Label("[dim]Ordnername (wird unter Downloads/Spotify2Local/ erstellt):[/dim]"),
+            Input(placeholder="Mein Hörbuch", id="folder-input"),
+            Button("Download starten", id="start-url-download", variant="success"),
+            Label("", id="status-label"),
+            ProgressBar(total=100, show_percentage=True, id="download-progress"),
+            ListView(id="log-view"),
+            Button("Back to Selection", id="back-btn", variant="primary"),
+            Static("Enter: Start | Esc: Back", id="help-text"),
+            id="container"
+        )
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.query_one("#download-progress").display = False
+        self.query_one("#log-view").display = False
+        self.query_one("#back-btn").display = False
+        self.query_one("#url-input", Input).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "start-url-download":
+            self._start_download()
+        elif event.button.id == "back-btn":
+            self.dismiss()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id == "url-input":
+            self.query_one("#folder-input", Input).focus()
+        elif event.input.id == "folder-input":
+            self._start_download()
+
+    def _start_download(self) -> None:
+        url = self.query_one("#url-input", Input).value.strip()
+        folder = self.query_one("#folder-input", Input).value.strip()
+
+        if not url:
+            self.update_status("[red]Bitte eine URL eingeben.[/red]")
+            return
+        if not folder:
+            self.update_status("[red]Bitte einen Ordnernamen eingeben.[/red]")
+            return
+
+        self._url = url
+        self._folder_name = folder
+
+        # Hide input controls, show progress
+        self.query_one("#start-url-download", Button).display = False
+        self.query_one("#url-input", Input).display = False
+        self.query_one("#folder-input", Input).display = False
+        self.query_one("#download-progress").display = True
+        self.query_one("#log-view").display = True
+
+        self.update_status(f"[yellow]Downloading to {folder}...[/yellow]")
+        self.run_worker(self._run_url_download, thread=True)
+
+    def _run_url_download(self) -> None:
+        """Download from URL (runs in worker thread)."""
+        try:
+            target_dir = OUTPUT_DIR / self._folder_name
+            self.app.call_from_thread(
+                self.log_result_text,
+                f"[yellow]URL:[/yellow] {self._url}",
+            )
+            self.app.call_from_thread(
+                self.log_result_text,
+                f"[yellow]Ziel:[/yellow] {target_dir}",
+            )
+
+            files = yt_downloader.download_url(
+                self._url,
+                str(target_dir),
+                cookies_from_browser=self.app.cookies_from_browser,
+                progress_callback=self._on_progress,
+            )
+
+            if files:
+                self.app.call_from_thread(self._finish_progress)
+                self.app.call_from_thread(
+                    self.log_result_text,
+                    f"[bold green]✓ {len(files)} Dateien heruntergeladen[/bold green]",
+                )
+                self.app.call_from_thread(
+                    self.update_status,
+                    f"[bold green]Done![/bold green] {len(files)} Dateien gespeichert in {target_dir}",
+                )
+            else:
+                self.app.call_from_thread(
+                    self.log_result_text,
+                    "[red]✗ Download fehlgeschlagen[/red]",
+                )
+                self.app.call_from_thread(
+                    self.update_status,
+                    "[bold red]Download fehlgeschlagen.[/bold red]",
+                )
+        except Exception as exc:
+            self.app.call_from_thread(
+                self.log_result_text,
+                f"[red]Fehler: {exc}[/red]",
+            )
+            self.app.call_from_thread(
+                self.update_status,
+                "[bold red]Download fehlgeschlagen.[/bold red]",
+            )
+        finally:
+            self.app.call_from_thread(self.show_back_button)
+
+    def _on_progress(self, info: dict) -> None:
+        """Handle progress events from yt-dlp (called from worker thread)."""
+        if info["type"] == "playlist_item":
+            item = info["item"]
+            total = info["total"]
+            self.app.call_from_thread(self._update_progress, item, total)
+        elif info["type"] == "download_percent":
+            pct = info["percent"]
+            self.app.call_from_thread(
+                self.update_status,
+                f"[yellow]Downloading... {pct:.0f}%[/yellow]",
+            )
+
+    def _update_progress(self, item: int, total: int) -> None:
+        """Update progress bar for playlist download (called on main thread)."""
+        prog = self.query_one("#download-progress", ProgressBar)
+        prog.total = total
+        prog.progress = item - 1
+        pct = int((item - 1) / total * 100) if total else 0
+        self.update_status(
+            f"[yellow]Downloading {item}/{total} ({pct}%)...[/yellow]"
+        )
+        self.log_result_text(f"[cyan]⬇ Datei {item} von {total}[/cyan]")
+
+    def _finish_progress(self) -> None:
+        """Set the progress bar to 100%."""
+        prog = self.query_one("#download-progress", ProgressBar)
+        if prog.total:
+            prog.progress = prog.total
+
+    def update_status(self, text: str) -> None:
+        self.query_one("#status-label", Label).update(text)
+
+    def log_result_text(self, text: str) -> None:
+        log = self.query_one("#log-view", ListView)
+        log.append(ListItem(Label(text)))
+        log.scroll_end()
+
+    def show_back_button(self) -> None:
+        btn = self.query_one("#back-btn", Button)
+        btn.display = True
+        btn.focus()
+
+    def action_back(self) -> None:
+        if self.query_one("#back-btn").display:
+            self.dismiss()
 
 
 class DownloadScreen(Screen):
@@ -577,6 +756,8 @@ class Spotify2LocalApp(App):
     def handle_selection(self, result: spotify_api.PlaylistInfo | str | None) -> None:
         if result == "manual":
             self.push_screen(ManualUrlScreen(), self.handle_manual_url)
+        elif result == "url_download":
+            self.push_screen(UrlDownloadScreen(), self.handle_download_finished)
         elif isinstance(result, spotify_api.PlaylistInfo):
             self.push_screen(DownloadScreen(result.url), self.handle_download_finished)
         elif result is None:

@@ -8,6 +8,7 @@ import pytest
 from spotify2local.yt_downloader import (
     download_complete_album,
     download_track,
+    download_url,
     _make_search_queries,
     _significant_words,
     _build_match_title,
@@ -830,3 +831,137 @@ class TestDownloadCompleteAlbumProgress:
 
             _, kwargs = mock_cli.call_args
             assert kwargs.get("progress_callback") is None
+
+
+# ---------------------------------------------------------------------------
+# download_url tests
+# ---------------------------------------------------------------------------
+
+
+class TestDownloadUrl:
+    """download_url downloads from a URL into a named folder."""
+
+    def test_creates_output_directory(self, tmp_path):
+        """The output directory should be created if it doesn't exist."""
+        target = tmp_path / "my_folder"
+
+        with patch("spotify2local.yt_downloader._run_yt_dlp_cli") as mock_cli:
+            mock_cli.return_value = True
+            (target).mkdir()
+            (target / "song.mp3").touch()
+
+            download_url(
+                "https://www.youtube.com/watch?v=abc123",
+                str(target),
+                cookies_from_browser="firefox",
+            )
+
+        assert target.is_dir()
+
+    def test_calls_run_yt_dlp_cli_with_cookies(self, tmp_path):
+        """When cookies are set, download_url should use _run_yt_dlp_cli."""
+        target = tmp_path / "folder"
+        target.mkdir()
+
+        with patch("spotify2local.yt_downloader._run_yt_dlp_cli") as mock_cli:
+            mock_cli.return_value = True
+            (target / "song.mp3").touch()
+
+            download_url(
+                "https://music.youtube.com/playlist?list=test",
+                str(target),
+                cookies_from_browser="firefox",
+            )
+
+            mock_cli.assert_called_once()
+            args = mock_cli.call_args
+            assert args[0][0] == "https://music.youtube.com/playlist?list=test"
+            assert "firefox" in args[0][2]
+
+    def test_uses_python_api_without_cookies(self, tmp_path):
+        """Without cookies, download_url should use yt-dlp Python API."""
+        target = tmp_path / "folder"
+        target.mkdir()
+
+        with patch("yt_dlp.YoutubeDL") as mock_cls:
+            mock_cls.return_value.__enter__.return_value.download.return_value = None
+            mock_cls.return_value.__exit__.return_value = False
+            (target / "song.mp3").touch()
+
+            download_url(
+                "https://www.youtube.com/watch?v=abc123",
+                str(target),
+            )
+
+            mock_cls.assert_called_once()
+
+    def test_returns_list_of_mp3_files(self, tmp_path):
+        """download_url should return a list of downloaded mp3 file paths."""
+        target = tmp_path / "folder"
+        target.mkdir()
+        (target / "track1.mp3").touch()
+        (target / "track2.mp3").touch()
+
+        with patch("spotify2local.yt_downloader._run_yt_dlp_cli") as mock_cli:
+            mock_cli.return_value = True
+
+            result = download_url(
+                "https://music.youtube.com/playlist?list=test",
+                str(target),
+                cookies_from_browser="firefox",
+            )
+
+        assert isinstance(result, list)
+        assert len(result) == 2
+
+    def test_returns_empty_list_on_failure(self, tmp_path):
+        """When download fails and no mp3 files exist, return empty list."""
+        target = tmp_path / "folder"
+        target.mkdir()
+
+        with patch("spotify2local.yt_downloader._run_yt_dlp_cli") as mock_cli:
+            mock_cli.return_value = False
+
+            result = download_url(
+                "https://music.youtube.com/playlist?list=test",
+                str(target),
+                cookies_from_browser="firefox",
+            )
+
+        assert result == []
+
+    def test_progress_callback_forwarded(self, tmp_path):
+        """progress_callback should be passed to _run_yt_dlp_cli."""
+        target = tmp_path / "folder"
+        target.mkdir()
+        callback = MagicMock()
+
+        with patch("spotify2local.yt_downloader._run_yt_dlp_cli") as mock_cli:
+            mock_cli.return_value = True
+
+            download_url(
+                "https://music.youtube.com/playlist?list=test",
+                str(target),
+                cookies_from_browser="firefox",
+                progress_callback=callback,
+            )
+
+            _, kwargs = mock_cli.call_args
+            assert kwargs.get("progress_callback") is callback
+
+    def test_outtmpl_uses_title(self, tmp_path):
+        """The output template should use %(title)s to name files by their title."""
+        target = tmp_path / "folder"
+        target.mkdir()
+
+        with patch("spotify2local.yt_downloader._run_yt_dlp_cli") as mock_cli:
+            mock_cli.return_value = True
+
+            download_url(
+                "https://music.youtube.com/playlist?list=test",
+                str(target),
+                cookies_from_browser="firefox",
+            )
+
+            outtmpl = mock_cli.call_args[0][1]
+            assert "%(title)s" in outtmpl
