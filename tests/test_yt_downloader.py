@@ -195,7 +195,7 @@ class TestDownloadTrackCookieAuth:
                 pass
 
             opts = mock_cls.call_args[0][0]
-            assert opts["cookiesfrombrowser"] == ("firefox",)
+            assert opts["cookiesfrombrowser"] == ("firefox", None, None, None)
 
     def test_rate_limiting_when_cookies_set(self, tmp_path):
         """With cookies, rate limiting should be enabled."""
@@ -216,12 +216,12 @@ class TestDownloadTrackCookieAuth:
             assert "sleep_interval" in opts
             assert "max_sleep_interval" in opts
 
-    def test_no_format_when_cookies_set(self, tmp_path):
-        """With cookies, format should be removed so yt-dlp uses its default.
+    def test_format_kept_when_cookies_set(self, tmp_path):
+        """With cookies, format should stay as bestaudio/best.
 
-        In December 2026, yt-dlp's web_music player client returns broken
-        format URLs.  Removing the explicit format lets yt-dlp fall back to
-        the TVHTML5 client which returns format 140 (m4a) over HTTPS.
+        The EJS remote component provides the JS runtime yt-dlp needs to
+        solve YouTube's player challenges — no format removal or player
+        client override is required.
         """
         import yt_dlp as _yt_dlp
 
@@ -237,14 +237,14 @@ class TestDownloadTrackCookieAuth:
                 pass
 
             opts = mock_cls.call_args[0][0]
-            assert "format" not in opts
+            assert opts["format"] == "bestaudio/best"
 
-    def test_player_client_set_when_cookies(self, tmp_path):
-        """With cookies, extractor_args should force tv/web_embedded clients.
+    def test_remote_components_as_list_when_cookies(self, tmp_path):
+        """With cookies, remote_components must be a list of strings (CLI format).
 
-        In yt-dlp 2026.x, authenticated sessions switch to a deno-dependent
-        player client by default.  Without deno, no formats are returned.
-        Setting player_client=tv,web_embedded bypasses this.
+        The yt-dlp Python API requires remote_components as ['ejs:github'],
+        NOT as a dict {'ejs': 'github'}.  A dict is silently ignored and the
+        EJS JS-runtime never loads, causing all formats to be missing.
         """
         import yt_dlp as _yt_dlp
 
@@ -260,13 +260,17 @@ class TestDownloadTrackCookieAuth:
                 pass
 
             opts = mock_cls.call_args[0][0]
-            assert "extractor_args" in opts
-            pc = opts["extractor_args"]["youtube"]["player_client"]
-            assert "tv" in pc
-            assert "web_embedded" in pc
+            rc = opts["remote_components"]
+            assert isinstance(rc, list), f"Expected list, got {type(rc)}: {rc}"
+            assert "ejs:github" in rc
 
-    def test_no_player_client_without_cookies(self, tmp_path):
-        """Without cookies, extractor_args should NOT be set."""
+    def test_no_extractor_args_override_when_cookies(self, tmp_path):
+        """With cookies, extractor_args should NOT be overridden.
+
+        The EJS runtime replaces deno, so yt-dlp's default player clients
+        work.  Forcing specific player clients (like tv, web_embedded) is
+        counterproductive since those clients may be broken.
+        """
         import yt_dlp as _yt_dlp
 
         with patch("yt_dlp.YoutubeDL") as mock_cls:
@@ -276,7 +280,7 @@ class TestDownloadTrackCookieAuth:
             mock_cls.return_value.__exit__.return_value = False
 
             try:
-                download_track("Song", "Artist", str(tmp_path))
+                download_track("Song", "Artist", str(tmp_path), cookies_from_browser="firefox")
             except RuntimeError:
                 pass
 
@@ -316,7 +320,7 @@ class TestDownloadCompleteAlbumCookieAuth:
             )
 
             opts = mock_cls.call_args[0][0]
-            assert opts["cookiesfrombrowser"] == ("firefox",)
+            assert opts["cookiesfrombrowser"] == ("firefox", None, None, None)
             assert "sleep_interval" in opts
 
     def test_no_cookies_by_default_album(self, tmp_path):

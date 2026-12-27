@@ -92,23 +92,28 @@ def _make_search_queries(
 
 
 def _apply_cookie_opts(ydl_opts: dict, cookies_from_browser: str | None) -> None:
-    """Add cookie-auth and rate-limiting options when *cookies_from_browser* is set."""
+    """Add cookie-auth and rate-limiting options when *cookies_from_browser* is set.
+
+    The option values mirror yt-dlp's own CLI parser (verified via
+    ``yt_dlp.parse_options``).  In particular:
+
+    * ``remote_components`` **must** be a list of ``"component:source"``
+      strings — a dict is silently ignored, which prevents the EJS JS
+      runtime from loading and causes *all* downloads to fail with
+      "Requested format is not available".
+    * ``cookiesfrombrowser`` uses the full 4-tuple the CLI produces.
+    * The ``format`` key is left untouched (``bestaudio/best`` from the
+      caller's *base_opts*) — the same value the CLI sets with ``-x``.
+    * No ``extractor_args`` / ``player_client`` override — the EJS
+      runtime replaces deno, so yt-dlp's default player clients work.
+    """
     if not cookies_from_browser:
         return
-    ydl_opts["cookiesfrombrowser"] = (cookies_from_browser,)
-    # EJS challenge solver for YouTube's anti-bot JS challenges
-    ydl_opts["remote_components"] = {"ejs": "github"}
-    # Remove explicit format so yt-dlp uses its default format selection.
-    ydl_opts.pop("format", None)
-    # In yt-dlp 2026.x, authenticated sessions switch the default player
-    # client set to one that requires the deno runtime.  Without deno
-    # installed, no formats are returned and every download fails with
-    # "Requested format is not available".  Explicitly requesting the tv
-    # and web_embedded clients bypasses this — both return audio formats
-    # (e.g. format 140 m4a) over HTTPS without needing deno.
-    ydl_opts["extractor_args"] = {
-        "youtube": {"player_client": ["tv", "web_embedded"]},
-    }
+    ydl_opts["cookiesfrombrowser"] = (cookies_from_browser, None, None, None)
+    # EJS challenge solver — must be a list, NOT a dict.
+    ydl_opts["remote_components"] = ["ejs:github"]
+    # Keep format as-is (bestaudio/best) — don't pop it.
+    # Don't set extractor_args/player_client — defaults work with EJS.
     # Rate-limiting to avoid IP bans when authenticated
     ydl_opts["sleep_interval"] = 5
     ydl_opts["max_sleep_interval"] = 15
