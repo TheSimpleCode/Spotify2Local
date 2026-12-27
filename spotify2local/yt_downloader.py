@@ -15,6 +15,8 @@ Responsibilities:
 from __future__ import annotations
 
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 
@@ -64,10 +66,9 @@ def _make_search_queries(
 
     When *cookies_from_browser* is set the user has YouTube Music Premium,
     so we search YouTube Music first (where Premium-only content like
-    audiobooks is indexed) and fall back to regular YouTube.  Format
-    selection is handled globally by :func:`_apply_cookie_opts`, which
-    removes the explicit format so yt-dlp can use its default player
-    clients (TVHTML5 returns working stream URLs for Premium content).
+    audiobooks is indexed) and fall back to regular YouTube.  When cookies
+    are set, the download functions use yt-dlp's CLI subprocess which
+    handles EJS runtime setup and format selection automatically.
     """
     from urllib.parse import quote_plus
 
@@ -91,32 +92,37 @@ def _make_search_queries(
     return queries
 
 
-def _apply_cookie_opts(ydl_opts: dict, cookies_from_browser: str | None) -> None:
-    """Add cookie-auth and rate-limiting options when *cookies_from_browser* is set.
+def _run_yt_dlp_cli(
+    url: str,
+    outtmpl: str,
+    cookies_from_browser: str,
+    extra_cli_args: list[str] | None = None,
+) -> bool:
+    """Download via yt-dlp CLI subprocess.
 
-    The option values mirror yt-dlp's own CLI parser (verified via
-    ``yt_dlp.parse_options``).  In particular:
+    The CLI's initialization handles ``--remote-components`` (EJS runtime
+    setup) correctly, whereas the Python API's ``remote_components``
+    parameter does not trigger the full setup path needed for YouTube's
+    JS challenges.  Using the CLI guarantees the same behaviour as running
+    ``yt-dlp`` from the terminal, which is known to work.
 
-    * ``remote_components`` **must** be a list of ``"component:source"``
-      strings — a dict is silently ignored, which prevents the EJS JS
-      runtime from loading and causes *all* downloads to fail with
-      "Requested format is not available".
-    * ``cookiesfrombrowser`` uses the full 4-tuple the CLI produces.
-    * The ``format`` key is left untouched (``bestaudio/best`` from the
-      caller's *base_opts*) — the same value the CLI sets with ``-x``.
-    * No ``extractor_args`` / ``player_client`` override — the EJS
-      runtime replaces deno, so yt-dlp's default player clients work.
+    Returns ``True`` when yt-dlp exits with code 0.
     """
-    if not cookies_from_browser:
-        return
-    ydl_opts["cookiesfrombrowser"] = (cookies_from_browser, None, None, None)
-    # EJS challenge solver — must be a list, NOT a dict.
-    ydl_opts["remote_components"] = ["ejs:github"]
-    # Keep format as-is (bestaudio/best) — don't pop it.
-    # Don't set extractor_args/player_client — defaults work with EJS.
-    # Rate-limiting to avoid IP bans when authenticated
-    ydl_opts["sleep_interval"] = 5
-    ydl_opts["max_sleep_interval"] = 15
+    cmd = [
+        sys.executable, "-m", "yt_dlp",
+        "--cookies-from-browser", cookies_from_browser,
+        "-x", "--audio-format", "mp3", "--audio-quality", "192",
+        "--remote-components", "ejs:github",
+        "--sleep-interval", "5", "--max-sleep-interval", "15",
+        "-o", outtmpl,
+        "--quiet", "--no-warnings",
+    ]
+    if extra_cli_args:
+        cmd.extend(extra_cli_args)
+    cmd.append(url)
+
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    return result.returncode == 0
 
 
 def download_track(
@@ -163,11 +169,33 @@ def download_track(
         f"{artist} {track_name}", cookies_from_browser
     )
 
-    # yt-dlp options:
-    #   - format: best available audio
-    #   - postprocessors: convert to MP3 via ffmpeg
-    #   - outtmpl: output file name template (without extension)
-    #   - quiet / no_warnings: suppress console noise (rich handles output)
+    outtmpl = str(output_path / f"{safe_name}.%(ext)s")
+
+    # -------------------------------------------------------------------
+    # Cookie-authenticated path: use yt-dlp CLI subprocess.
+    # The CLI correctly initializes the EJS JS-runtime (--remote-components),
+    # which the Python API does not.
+    # -------------------------------------------------------------------
+    if cookies_from_browser:
+        for search_url, extra_opts in search_queries:
+            cli_args: list[str] = []
+            if extra_opts.get("playlistend"):
+                cli_args.extend(["--playlist-end", str(extra_opts["playlistend"])])
+            if extra_opts.get("playlist_items"):
+                cli_args.extend(["--playlist-items", extra_opts["playlist_items"]])
+
+            _run_yt_dlp_cli(search_url, outtmpl, cookies_from_browser, cli_args)
+
+            if expected_mp3.exists():
+                return str(expected_mp3)
+
+        raise RuntimeError(
+            f"yt-dlp failed to download '{track_name}': all search variants failed"
+        )
+
+    # -------------------------------------------------------------------
+    # Non-authenticated path: use yt-dlp Python API (no EJS needed).
+    # -------------------------------------------------------------------
     base_opts: dict = {
         "format": "bestaudio/best",
         "postprocessors": [
@@ -177,16 +205,12 @@ def download_track(
                 "preferredquality": "192",
             }
         ],
-        # yt-dlp appends the correct extension automatically
-        "outtmpl": str(output_path / f"{safe_name}.%(ext)s"),
+        "outtmpl": outtmpl,
         "quiet": True,
         "no_warnings": True,
-        # Do not write any extra metadata/thumbnail files
         "writethumbnail": False,
         "writeinfojson": False,
     }
-
-    _apply_cookie_opts(base_opts, cookies_from_browser)
 
     last_exc: Exception | None = None
     for search_url, extra_opts in search_queries:
@@ -201,7 +225,6 @@ def download_track(
         if expected_mp3.exists():
             return str(expected_mp3)
 
-    # All search variants failed
     if last_exc is not None:
         raise RuntimeError(
             f"yt-dlp failed to download '{track_name}': {last_exc}"
@@ -268,6 +291,30 @@ def download_complete_album(
             f"{artist} {album}",
         ]
 
+    outtmpl = str(output_path / f"{safe_name}.%(ext)s")
+
+    # -------------------------------------------------------------------
+    # Cookie-authenticated path: use yt-dlp CLI subprocess.
+    # -------------------------------------------------------------------
+    if cookies_from_browser:
+        for raw_q in raw_queries:
+            for search_url, extra_opts in _make_search_queries(raw_q, cookies_from_browser):
+                cli_args: list[str] = []
+                if extra_opts.get("playlistend"):
+                    cli_args.extend(["--playlist-end", str(extra_opts["playlistend"])])
+                if extra_opts.get("playlist_items"):
+                    cli_args.extend(["--playlist-items", extra_opts["playlist_items"]])
+
+                _run_yt_dlp_cli(search_url, outtmpl, cookies_from_browser, cli_args)
+
+                if expected_mp3.exists():
+                    return str(expected_mp3)
+
+        return None
+
+    # -------------------------------------------------------------------
+    # Non-authenticated path: use yt-dlp Python API.
+    # -------------------------------------------------------------------
     base_opts: dict = {
         "format": "bestaudio/best",
         "postprocessors": [
@@ -277,14 +324,12 @@ def download_complete_album(
                 "preferredquality": "192",
             }
         ],
-        "outtmpl": str(output_path / f"{safe_name}.%(ext)s"),
+        "outtmpl": outtmpl,
         "quiet": True,
         "no_warnings": True,
         "writethumbnail": False,
         "writeinfojson": False,
     }
-
-    _apply_cookie_opts(base_opts, cookies_from_browser)
 
     for raw_q in raw_queries:
         for search_url, extra_opts in _make_search_queries(raw_q, cookies_from_browser):

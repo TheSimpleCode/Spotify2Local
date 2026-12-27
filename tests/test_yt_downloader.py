@@ -1,5 +1,6 @@
 """Tests for yt_downloader.py."""
 
+import sys
 from unittest.mock import patch, MagicMock, call
 
 import pytest
@@ -159,7 +160,7 @@ class TestDownloadCompleteAlbumCustomQuery:
 
 
 class TestDownloadTrackCookieAuth:
-    """download_track() passes cookie/rate-limit opts when cookies_from_browser is set."""
+    """download_track() uses CLI subprocess when cookies_from_browser is set."""
 
     def test_no_cookies_by_default(self, tmp_path):
         """Without cookies_from_browser, ydl_opts should NOT contain cookie keys."""
@@ -179,114 +180,6 @@ class TestDownloadTrackCookieAuth:
             opts = mock_cls.call_args[0][0]
             assert "cookiesfrombrowser" not in opts
 
-    def test_cookies_passed_when_set(self, tmp_path):
-        """With cookies_from_browser='firefox', ydl_opts should contain cookie keys."""
-        import yt_dlp as _yt_dlp
-
-        with patch("yt_dlp.YoutubeDL") as mock_cls:
-            mock_cls.return_value.__enter__.return_value.download.side_effect = (
-                _yt_dlp.utils.DownloadError("stop")
-            )
-            mock_cls.return_value.__exit__.return_value = False
-
-            try:
-                download_track("Song", "Artist", str(tmp_path), cookies_from_browser="firefox")
-            except RuntimeError:
-                pass
-
-            opts = mock_cls.call_args[0][0]
-            assert opts["cookiesfrombrowser"] == ("firefox", None, None, None)
-
-    def test_rate_limiting_when_cookies_set(self, tmp_path):
-        """With cookies, rate limiting should be enabled."""
-        import yt_dlp as _yt_dlp
-
-        with patch("yt_dlp.YoutubeDL") as mock_cls:
-            mock_cls.return_value.__enter__.return_value.download.side_effect = (
-                _yt_dlp.utils.DownloadError("stop")
-            )
-            mock_cls.return_value.__exit__.return_value = False
-
-            try:
-                download_track("Song", "Artist", str(tmp_path), cookies_from_browser="firefox")
-            except RuntimeError:
-                pass
-
-            opts = mock_cls.call_args[0][0]
-            assert "sleep_interval" in opts
-            assert "max_sleep_interval" in opts
-
-    def test_format_kept_when_cookies_set(self, tmp_path):
-        """With cookies, format should stay as bestaudio/best.
-
-        The EJS remote component provides the JS runtime yt-dlp needs to
-        solve YouTube's player challenges — no format removal or player
-        client override is required.
-        """
-        import yt_dlp as _yt_dlp
-
-        with patch("yt_dlp.YoutubeDL") as mock_cls:
-            mock_cls.return_value.__enter__.return_value.download.side_effect = (
-                _yt_dlp.utils.DownloadError("stop")
-            )
-            mock_cls.return_value.__exit__.return_value = False
-
-            try:
-                download_track("Song", "Artist", str(tmp_path), cookies_from_browser="firefox")
-            except RuntimeError:
-                pass
-
-            opts = mock_cls.call_args[0][0]
-            assert opts["format"] == "bestaudio/best"
-
-    def test_remote_components_as_list_when_cookies(self, tmp_path):
-        """With cookies, remote_components must be a list of strings (CLI format).
-
-        The yt-dlp Python API requires remote_components as ['ejs:github'],
-        NOT as a dict {'ejs': 'github'}.  A dict is silently ignored and the
-        EJS JS-runtime never loads, causing all formats to be missing.
-        """
-        import yt_dlp as _yt_dlp
-
-        with patch("yt_dlp.YoutubeDL") as mock_cls:
-            mock_cls.return_value.__enter__.return_value.download.side_effect = (
-                _yt_dlp.utils.DownloadError("stop")
-            )
-            mock_cls.return_value.__exit__.return_value = False
-
-            try:
-                download_track("Song", "Artist", str(tmp_path), cookies_from_browser="firefox")
-            except RuntimeError:
-                pass
-
-            opts = mock_cls.call_args[0][0]
-            rc = opts["remote_components"]
-            assert isinstance(rc, list), f"Expected list, got {type(rc)}: {rc}"
-            assert "ejs:github" in rc
-
-    def test_no_extractor_args_override_when_cookies(self, tmp_path):
-        """With cookies, extractor_args should NOT be overridden.
-
-        The EJS runtime replaces deno, so yt-dlp's default player clients
-        work.  Forcing specific player clients (like tv, web_embedded) is
-        counterproductive since those clients may be broken.
-        """
-        import yt_dlp as _yt_dlp
-
-        with patch("yt_dlp.YoutubeDL") as mock_cls:
-            mock_cls.return_value.__enter__.return_value.download.side_effect = (
-                _yt_dlp.utils.DownloadError("stop")
-            )
-            mock_cls.return_value.__exit__.return_value = False
-
-            try:
-                download_track("Song", "Artist", str(tmp_path), cookies_from_browser="firefox")
-            except RuntimeError:
-                pass
-
-            opts = mock_cls.call_args[0][0]
-            assert "extractor_args" not in opts
-
     def test_default_format_without_cookies(self, tmp_path):
         """Without cookies, format should be the standard bestaudio/best."""
         import yt_dlp as _yt_dlp
@@ -305,23 +198,123 @@ class TestDownloadTrackCookieAuth:
             opts = mock_cls.call_args[0][0]
             assert opts["format"] == "bestaudio/best"
 
+    def test_uses_subprocess_when_cookies_set(self, tmp_path):
+        """With cookies, download_track should call yt-dlp via subprocess
+        instead of the Python API, because the CLI correctly initializes
+        the EJS JS-runtime via --remote-components."""
+        with patch("spotify2local.yt_downloader.subprocess") as mock_sub:
+            mock_sub.run.return_value = MagicMock(returncode=1)
+
+            try:
+                download_track("Song", "Artist", str(tmp_path),
+                               cookies_from_browser="firefox")
+            except RuntimeError:
+                pass
+
+            assert mock_sub.run.called
+            cmd = mock_sub.run.call_args[0][0]
+            assert cmd[0] == sys.executable
+            assert cmd[1:3] == ["-m", "yt_dlp"]
+
+    def test_subprocess_has_cookie_and_ejs_flags(self, tmp_path):
+        """The subprocess command must include --cookies-from-browser and
+        --remote-components ejs:github flags."""
+        with patch("spotify2local.yt_downloader.subprocess") as mock_sub:
+            mock_sub.run.return_value = MagicMock(returncode=1)
+
+            try:
+                download_track("Song", "Artist", str(tmp_path),
+                               cookies_from_browser="firefox")
+            except RuntimeError:
+                pass
+
+            cmd = mock_sub.run.call_args[0][0]
+            assert "--cookies-from-browser" in cmd
+            idx = cmd.index("--cookies-from-browser")
+            assert cmd[idx + 1] == "firefox"
+            assert "--remote-components" in cmd
+            idx = cmd.index("--remote-components")
+            assert cmd[idx + 1] == "ejs:github"
+
+    def test_subprocess_has_audio_extraction_flags(self, tmp_path):
+        """The subprocess command must include -x --audio-format mp3."""
+        with patch("spotify2local.yt_downloader.subprocess") as mock_sub:
+            mock_sub.run.return_value = MagicMock(returncode=1)
+
+            try:
+                download_track("Song", "Artist", str(tmp_path),
+                               cookies_from_browser="firefox")
+            except RuntimeError:
+                pass
+
+            cmd = mock_sub.run.call_args[0][0]
+            assert "-x" in cmd
+            assert "--audio-format" in cmd
+            idx = cmd.index("--audio-format")
+            assert cmd[idx + 1] == "mp3"
+
+    def test_subprocess_returns_path_on_success(self, tmp_path):
+        """When subprocess succeeds and file exists, return the path."""
+        expected = tmp_path / "Artist - Song.mp3"
+
+        def fake_run(*args, **kwargs):
+            expected.write_bytes(b"fake mp3")
+            return MagicMock(returncode=0)
+
+        with patch("spotify2local.yt_downloader.subprocess") as mock_sub:
+            mock_sub.run.side_effect = fake_run
+
+            result = download_track("Song", "Artist", str(tmp_path),
+                                    cookies_from_browser="firefox")
+
+        assert result is not None
+        assert result.endswith(".mp3")
+
+    def test_subprocess_no_python_api_when_cookies(self, tmp_path):
+        """With cookies, YoutubeDL Python API should NOT be used."""
+        with patch("spotify2local.yt_downloader.subprocess") as mock_sub, \
+             patch("yt_dlp.YoutubeDL") as mock_cls:
+            mock_sub.run.return_value = MagicMock(returncode=1)
+
+            try:
+                download_track("Song", "Artist", str(tmp_path),
+                               cookies_from_browser="firefox")
+            except RuntimeError:
+                pass
+
+            mock_cls.assert_not_called()
+
+    def test_subprocess_rate_limiting_flags(self, tmp_path):
+        """The subprocess command should include rate-limiting flags."""
+        with patch("spotify2local.yt_downloader.subprocess") as mock_sub:
+            mock_sub.run.return_value = MagicMock(returncode=1)
+
+            try:
+                download_track("Song", "Artist", str(tmp_path),
+                               cookies_from_browser="firefox")
+            except RuntimeError:
+                pass
+
+            cmd = mock_sub.run.call_args[0][0]
+            assert "--sleep-interval" in cmd
+            assert "--max-sleep-interval" in cmd
+
 
 class TestDownloadCompleteAlbumCookieAuth:
-    """download_complete_album() passes cookie opts when cookies_from_browser is set."""
+    """download_complete_album() uses CLI subprocess when cookies are set."""
 
-    def test_cookies_passed_when_set(self, tmp_path):
-        """With cookies_from_browser='firefox', ydl_opts should contain cookie keys."""
-        with patch("yt_dlp.YoutubeDL") as mock_cls:
-            mock_cls.return_value.__enter__.return_value.download.side_effect = Exception("stop")
-            mock_cls.return_value.__exit__.return_value = False
+    def test_uses_subprocess_when_cookies_set(self, tmp_path):
+        """With cookies, download_complete_album should call yt-dlp via subprocess."""
+        with patch("spotify2local.yt_downloader.subprocess") as mock_sub:
+            mock_sub.run.return_value = MagicMock(returncode=1)
 
             download_complete_album(
                 "Artist", "Album", str(tmp_path), cookies_from_browser="firefox",
             )
 
-            opts = mock_cls.call_args[0][0]
-            assert opts["cookiesfrombrowser"] == ("firefox", None, None, None)
-            assert "sleep_interval" in opts
+            assert mock_sub.run.called
+            cmd = mock_sub.run.call_args[0][0]
+            assert "--cookies-from-browser" in cmd
 
     def test_no_cookies_by_default_album(self, tmp_path):
         """Without cookies_from_browser, ydl_opts should NOT contain cookie keys."""
@@ -411,21 +404,12 @@ class TestMakeSearchQueries:
 
 
 class TestDownloadTrackYTMusicSearch:
-    """download_track uses YouTube Music search when cookies are set."""
+    """download_track uses YouTube Music search when cookies are set (via subprocess)."""
 
     def test_tries_ytmusic_url_first(self, tmp_path):
         """With cookies, the first search attempt should use music.youtube.com."""
-        import yt_dlp as _yt_dlp
-
-        download_urls = []
-
-        def capture_download(urls):
-            download_urls.append(urls[0])
-            raise _yt_dlp.utils.DownloadError("stop")
-
-        with patch("yt_dlp.YoutubeDL") as mock_cls:
-            mock_cls.return_value.__enter__.return_value.download.side_effect = capture_download
-            mock_cls.return_value.__exit__.return_value = False
+        with patch("spotify2local.yt_downloader.subprocess") as mock_sub:
+            mock_sub.run.return_value = MagicMock(returncode=1)
 
             try:
                 download_track("Kapitel 1", "Olchi-Detektive", str(tmp_path),
@@ -433,22 +417,14 @@ class TestDownloadTrackYTMusicSearch:
             except RuntimeError:
                 pass
 
-        assert len(download_urls) >= 1
-        assert "music.youtube.com" in download_urls[0]
+        # First call should have a music.youtube.com URL
+        first_cmd = mock_sub.run.call_args_list[0][0][0]
+        assert any("music.youtube.com" in arg for arg in first_cmd)
 
     def test_falls_back_to_ytsearch_after_ytmusic_fails(self, tmp_path):
         """When YT Music search fails, should fall back to regular ytsearch1."""
-        import yt_dlp as _yt_dlp
-
-        download_urls = []
-
-        def capture_download(urls):
-            download_urls.append(urls[0])
-            raise _yt_dlp.utils.DownloadError("stop")
-
-        with patch("yt_dlp.YoutubeDL") as mock_cls:
-            mock_cls.return_value.__enter__.return_value.download.side_effect = capture_download
-            mock_cls.return_value.__exit__.return_value = False
+        with patch("spotify2local.yt_downloader.subprocess") as mock_sub:
+            mock_sub.run.return_value = MagicMock(returncode=1)
 
             try:
                 download_track("Kapitel 1", "Olchi-Detektive", str(tmp_path),
@@ -456,6 +432,8 @@ class TestDownloadTrackYTMusicSearch:
             except RuntimeError:
                 pass
 
-        assert len(download_urls) == 2
-        assert "music.youtube.com" in download_urls[0]
-        assert download_urls[1].startswith("ytsearch1:")
+        assert mock_sub.run.call_count == 2
+        first_cmd = mock_sub.run.call_args_list[0][0][0]
+        second_cmd = mock_sub.run.call_args_list[1][0][0]
+        assert any("music.youtube.com" in arg for arg in first_cmd)
+        assert any(arg.startswith("ytsearch1:") for arg in second_cmd)
