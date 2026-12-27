@@ -366,8 +366,7 @@ class UrlDownloadScreen(Screen):
         btn.focus()
 
     def action_back(self) -> None:
-        if self.query_one("#back-btn").display:
-            self.dismiss()
+        self.dismiss()
 
 
 class DownloadScreen(Screen):
