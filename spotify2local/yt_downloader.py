@@ -52,6 +52,57 @@ def sanitize_filename(name: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Title validation — prevent downloading wrong content
+# ---------------------------------------------------------------------------
+
+# Common function words that carry no meaning for title matching.
+_STOPWORDS = frozenset({
+    # German function words (≥ 3 chars that pass the length filter)
+    "der", "die", "das", "ein", "eine", "und", "oder", "auf", "aus",
+    "bei", "dem", "den", "des", "nach", "vom", "zum", "zur", "sich",
+    # English function words
+    "the", "and", "for", "with", "from", "not", "but", "this", "that",
+    # Music / video noise words
+    "official", "audio", "video", "lyrics", "music",
+})
+
+
+def _significant_words(text: str) -> set[str]:
+    """Extract meaningful words for title comparison.
+
+    Returns lowercase words that are either pure digits (any length, so
+    chapter numbers like ``"3"`` are kept) or at least 3 characters long
+    and not in :data:`_STOPWORDS`.
+    """
+    words = set(re.split(r"\W+", text.lower()))
+    return {
+        w for w in words
+        if w and w not in _STOPWORDS and (w.isdigit() or len(w) >= 3)
+    }
+
+
+def _build_match_title(track_name: str) -> str | None:
+    """Build a regex for yt-dlp's ``match_title`` / ``--match-title``.
+
+    The regex requires **all** significant words from *track_name* to
+    appear in the YouTube video title (case-insensitive look-aheads).
+    This prevents downloading wrong content when metadata search returns
+    a similarly named but different track — common with audiobook chapters
+    from the same series (e.g. "Olchi-Detektive 5" instead of
+    "Olchi-Detektive 1").
+
+    Returns ``None`` when no significant words can be extracted, in which
+    case callers should skip validation entirely.
+    """
+    words = _significant_words(track_name)
+    if not words:
+        return None
+    # Sort for deterministic output (makes testing easier).
+    parts = [f"(?=.*\\b{re.escape(w)}\\b)" for w in sorted(words)]
+    return "".join(parts)
+
+
+# ---------------------------------------------------------------------------
 # Downloading
 # ---------------------------------------------------------------------------
 
@@ -169,6 +220,11 @@ def download_track(
 
     outtmpl = str(output_path / f"{safe_name}.%(ext)s")
 
+    # Title validation: require all significant words from the track name
+    # to appear in the found video's title.  This prevents downloading
+    # wrong content (e.g. audiobook chapters from a different volume).
+    match_re = _build_match_title(track_name)
+
     # -------------------------------------------------------------------
     # Cookie-authenticated path: use yt-dlp CLI subprocess.
     # The CLI correctly initializes the EJS JS-runtime (--remote-components),
@@ -177,6 +233,8 @@ def download_track(
     if cookies_from_browser:
         for search_url, extra_opts in search_queries:
             cli_args: list[str] = []
+            if match_re:
+                cli_args.extend(["--match-title", match_re])
             if extra_opts.get("playlistend"):
                 cli_args.extend(["--playlist-end", str(extra_opts["playlistend"])])
             if extra_opts.get("playlist_items"):
@@ -209,6 +267,8 @@ def download_track(
         "writethumbnail": False,
         "writeinfojson": False,
     }
+    if match_re:
+        base_opts["match_title"] = match_re
 
     last_exc: Exception | None = None
     for search_url, extra_opts in search_queries:

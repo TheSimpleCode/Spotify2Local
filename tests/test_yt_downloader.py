@@ -9,6 +9,8 @@ from spotify2local.yt_downloader import (
     download_complete_album,
     download_track,
     _make_search_queries,
+    _significant_words,
+    _build_match_title,
 )
 
 
@@ -498,6 +500,147 @@ class TestMakeSearchQueries:
         _, extra = queries[0]
         assert "playlistend" not in extra
         assert "playlist_items" not in extra
+
+
+# ---------------------------------------------------------------------------
+# Title validation tests
+# ---------------------------------------------------------------------------
+
+
+class TestSignificantWords:
+    """_significant_words extracts meaningful tokens for title comparison."""
+
+    def test_filters_german_stopwords(self):
+        words = _significant_words("der Kapitel auf dem Spion")
+        assert "der" not in words
+        assert "dem" not in words
+        assert "kapitel" in words
+        assert "spion" in words
+
+    def test_includes_single_digit_numbers(self):
+        words = _significant_words("Kapitel 3")
+        assert "3" in words
+        assert "kapitel" in words
+
+    def test_includes_multi_digit_numbers(self):
+        words = _significant_words("Kapitel 10 Teil 2")
+        assert "10" in words
+        assert "kapitel" in words
+
+    def test_lowercases_everything(self):
+        words = _significant_words("BOHEMIAN Rhapsody")
+        assert "bohemian" in words
+        assert "rhapsody" in words
+
+    def test_filters_music_noise_words(self):
+        words = _significant_words("Bohemian Rhapsody Official Video Music")
+        assert "official" not in words
+        assert "video" not in words
+        assert "music" not in words
+        assert "bohemian" in words
+        assert "rhapsody" in words
+
+    def test_empty_string(self):
+        words = _significant_words("")
+        assert words == set()
+
+
+class TestBuildMatchTitle:
+    """_build_match_title produces a regex for yt-dlp's match_title option."""
+
+    def test_audiobook_chapter_matches_correct_title(self):
+        import re
+        regex = _build_match_title("Kapitel 3 - Auf der Jagd nach dem Spion")
+        assert regex is not None
+        assert re.search(regex, "Olchi-Detektive 1 Kapitel 3 Auf der Jagd nach dem Spion", re.IGNORECASE)
+
+    def test_audiobook_chapter_rejects_wrong_volume(self):
+        import re
+        regex = _build_match_title("Kapitel 3 - Auf der Jagd nach dem Spion")
+        # Different chapter number and different subtitle → should NOT match
+        assert not re.search(regex, "Olchi-Detektive 5 Kapitel 7 Das Geheimnis", re.IGNORECASE)
+
+    def test_music_track_matches(self):
+        import re
+        regex = _build_match_title("Bohemian Rhapsody")
+        assert re.search(regex, "Queen - Bohemian Rhapsody (Official Video)", re.IGNORECASE)
+
+    def test_music_track_rejects_wrong_song(self):
+        import re
+        regex = _build_match_title("Bohemian Rhapsody")
+        assert not re.search(regex, "Led Zeppelin - Stairway to Heaven", re.IGNORECASE)
+
+    def test_empty_track_returns_none(self):
+        assert _build_match_title("") is None
+
+    def test_stopwords_only_returns_none(self):
+        assert _build_match_title("der die das") is None
+
+    def test_case_insensitive_matching(self):
+        import re
+        regex = _build_match_title("bohemian rhapsody")
+        assert re.search(regex, "QUEEN - BOHEMIAN RHAPSODY", re.IGNORECASE)
+
+
+class TestDownloadTrackTitleValidation:
+    """download_track validates search results before downloading."""
+
+    def test_match_title_set_in_ydl_opts(self, tmp_path):
+        """Without cookies, match_title should be set in ydl_opts."""
+        import re
+        import yt_dlp as _yt_dlp
+
+        with patch("yt_dlp.YoutubeDL") as mock_cls:
+            mock_cls.return_value.__enter__.return_value.download.side_effect = (
+                _yt_dlp.utils.DownloadError("stop")
+            )
+            mock_cls.return_value.__exit__.return_value = False
+
+            try:
+                download_track("Bohemian Rhapsody", "Queen", str(tmp_path))
+            except RuntimeError:
+                pass
+
+            opts = mock_cls.call_args[0][0]
+            assert "match_title" in opts
+            # The regex should require both "bohemian" and "rhapsody"
+            assert re.search(opts["match_title"], "Bohemian Rhapsody", re.IGNORECASE)
+            assert not re.search(opts["match_title"], "Stairway to Heaven", re.IGNORECASE)
+
+    def test_match_title_in_subprocess_cmd(self, tmp_path):
+        """With cookies, --match-title should be in the CLI command."""
+        with patch("spotify2local.yt_downloader.subprocess") as mock_sub:
+            mock_sub.run.return_value = MagicMock(returncode=1)
+
+            try:
+                download_track("Bohemian Rhapsody", "Queen", str(tmp_path),
+                               cookies_from_browser="firefox")
+            except RuntimeError:
+                pass
+
+            any_has = any(
+                "--match-title" in c[0][0]
+                for c in mock_sub.run.call_args_list
+            )
+            assert any_has
+
+    def test_no_match_title_for_very_short_name(self, tmp_path):
+        """When track name has no significant words, match_title is NOT set."""
+        import yt_dlp as _yt_dlp
+
+        with patch("yt_dlp.YoutubeDL") as mock_cls:
+            mock_cls.return_value.__enter__.return_value.download.side_effect = (
+                _yt_dlp.utils.DownloadError("stop")
+            )
+            mock_cls.return_value.__exit__.return_value = False
+
+            try:
+                download_track("", "Artist", str(tmp_path))
+            except RuntimeError:
+                pass
+
+            opts = mock_cls.call_args[0][0]
+            assert "match_title" not in opts
 
 
 class TestDownloadTrackYTMusicSearch:
