@@ -62,7 +62,7 @@ class SelectionScreen(Screen[spotify_api.PlaylistInfo | str]):
     BINDINGS = [
         Binding("escape", "app.quit", "Exit"),
         Binding("enter", "select", "Select"),
-        Binding("ctrl+u", "url_download", "^U URL"),
+        Binding("ctrl+u", "url_download", "URL Download"),
         Binding("up", "cursor_up", "Up", show=False),
         Binding("down", "cursor_down", "Down", show=False),
     ]
