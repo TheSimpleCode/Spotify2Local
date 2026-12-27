@@ -205,7 +205,7 @@ class UrlDownloadScreen(Screen):
     """
 
     BINDINGS = [
-        Binding("escape", "back", "Back", show=False),
+        Binding("escape", "back", "Back", priority=True),
     ]
 
     _url: str = ""
